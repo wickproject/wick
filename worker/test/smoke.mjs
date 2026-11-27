@@ -22,10 +22,17 @@ const migrations = readdirSync(migrationsDir).filter(f => f.endsWith(".sql")).so
 /**
  * The subset of the D1 binding API the worker uses, over node:sqlite.
  * D1's numbered `?1` placeholders bind from an object keyed "1", "2", ...
- * in node:sqlite. batch() runs in one transaction, like D1.
+ * in node:sqlite. batch() runs in one transaction, like D1, and binding
+ * `undefined` throws, as D1 does (D1_TYPE_ERROR). node:sqlite is
+ * synchronous, so these tests check SQL results, not interleaving: the
+ * guarantee under concurrency comes from each counter being a single
+ * upsert or transaction rather than a JS read-modify-write.
  */
 function d1(db) {
-  const params = args => Object.fromEntries(args.map((v, i) => [String(i + 1), v === undefined ? null : v]));
+  const params = args => Object.fromEntries(args.map((v, i) => {
+    if (v === undefined) throw new TypeError(`D1_TYPE_ERROR: undefined bound at ?${i + 1}`);
+    return [String(i + 1), v];
+  }));
   const runSync = (sql, args) => ({ success: true, meta: { changes: Number(db.prepare(sql).run(params(args)).changes) } });
   const stmt = (sql, args = []) => ({
     bind: (...a) => stmt(sql, a),
@@ -113,7 +120,8 @@ const feedbackRecords = env => all(env, "SELECT * FROM feedback ORDER BY at");
   assert.equal(s.p50_ms, 900);
 }
 
-// Events: concurrent increments are never lost (the KV version lost them).
+// Events: many requests in flight each count exactly once (each is one
+// upsert; the KV version did a read-modify-write in JS and could lose them).
 {
   const env = makeEnv();
   await Promise.all(Array.from({ length: 50 }, () =>
@@ -132,20 +140,34 @@ const feedbackRecords = env => all(env, "SELECT * FROM feedback ORDER BY at");
   await ping({ event: "install", version: "0.13.0", os: "linux" }, "DE");
   await ping({ event: "error", version: "0.13.0", os: "macos", domain: "w3.org", status: 403, error: "blocked", pro: true }, "US");
   await ping({ event: "DROP TABLE", version: "x".repeat(50), os: 5 });
+  await ping({ event: "error", version: "0.13.0", os: "linux", domain: "[2001:db8::1]", status: 0, error: "cef_failed" }, "US");
+  assert.equal((await worker.fetch(new Request("https://releases.getwick.dev/ping", { method: "POST", body: "null" }), env)).status, 200);
   assert.deepEqual(all(env, "SELECT event, os, version, n FROM pings ORDER BY event, os").map(r => ({ ...r })), [
+    { event: "error", os: "linux", version: "0.13.0", n: 1 },
     { event: "error", os: "macos", version: "0.13.0", n: 1 },
     { event: "fetch", os: "macos", version: "0.13.0", n: 2 },
     { event: "install", os: "linux", version: "0.13.0", n: 1 },
-    { event: "unknown", os: "unknown", version: "unknown", n: 1 },
+    { event: "unknown", os: "unknown", version: "unknown", n: 2 },
   ]);
   assert.deepEqual(all(env, "SELECT event, country, n FROM ping_countries WHERE event = 'fetch'").map(r => ({ ...r })),
     [{ event: "fetch", country: "PT", n: 2 }]);
-  assert.deepEqual({ ...all(env, "SELECT domain, error, n FROM fetch_errors")[0] }, { domain: "w3.org", error: "blocked", n: 1 });
-  assert.deepEqual({ ...all(env, "SELECT domain, status, error, pro FROM error_log")[0] },
-    { domain: "w3.org", status: "403", error: "blocked", pro: "true" });
+  assert.deepEqual(all(env, "SELECT domain, error, n FROM fetch_errors ORDER BY domain").map(r => ({ ...r })), [
+    { domain: "[2001:db8::1]", error: "cef_failed", n: 1 },
+    { domain: "w3.org", error: "blocked", n: 1 },
+  ]);
+  assert.deepEqual(all(env, "SELECT domain, status, error, pro FROM error_log ORDER BY id").map(r => ({ ...r })), [
+    { domain: "w3.org", status: "403", error: "blocked", pro: "true" },
+    { domain: "[2001:db8::1]", status: "0", error: "cef_failed", pro: null },
+  ]);
+
+  // The error_log cap is a per-day counter: past it, rows stop.
+  env.db.prepare("UPDATE daily_caps SET n = 1000 WHERE name = 'error_log'").run();
+  await ping({ event: "error", version: "0.13.0", os: "macos", domain: "late.example", status: 500, error: "blocked" });
+  assert.equal(all(env, "SELECT count(*) AS c FROM error_log")[0].c, 2);
+  assert.equal(all(env, "SELECT n FROM fetch_errors WHERE domain = 'late.example'")[0].n, 1);
 
   const dash = await (await worker.fetch(req("/analytics/testkey"), env)).json();
-  assert.deepEqual(dash.days[0], { date: today, total: 5, installs: 1, fetches: 2 });
+  assert.deepEqual(dash.days[0], { date: today, total: 8, installs: 1, fetches: 2 });
   assert.equal(dash.days.length, 7);
   assert.equal((await worker.fetch(req("/analytics/nope"), env)).status, 403);
 }
@@ -187,19 +209,20 @@ for (const c of cases) {
 {
   const env = makeEnv();
   assert.equal((await worker.fetch(req("/v1/feedback", { task: "" }), env)).status, 400);
+  assert.equal((await worker.fetch(new Request("https://releases.getwick.dev/v1/feedback", { method: "POST", body: "null" }), env)).status, 400);
+  assert.equal((await worker.fetch(new Request("https://releases.getwick.dev/v1/events", { method: "POST", body: "7" }), env)).status, 400);
 
   const limited = makeEnv({ limiterAllows: false });
   assert.equal((await worker.fetch(req("/v1/feedback", { task: "x" }), limited)).status, 429);
   assert.equal(feedbackRecords(limited).length, 0);
 
-  // 499 records already today; 20 concurrent posts may add exactly one.
+  // 499 accepted already today; of 20 more posts exactly one is stored.
   const full = makeEnv();
-  const ins = full.db.prepare("INSERT INTO feedback (id, date, kind, task, country, at) VALUES (?, ?, 'other', 'x', 'XX', ?)");
-  for (let i = 0; i < 499; i++) ins.run(`seed-${i}`, today, new Date().toISOString());
+  full.db.prepare("INSERT INTO daily_caps (name, date, n) VALUES ('feedback', ?, 499)").run(today);
   const rs = await Promise.all(Array.from({ length: 20 }, () =>
     worker.fetch(req("/v1/feedback", { task: "late" }), full)));
   assert.ok(rs.every(r => r.status === 204));
-  assert.equal(all(full, "SELECT count(*) AS c FROM feedback WHERE date = ?", today)[0].c, 500);
+  assert.equal(all(full, "SELECT count(*) AS c FROM feedback WHERE date = ?", today)[0].c, 1);
 }
 
 // Storage failures never fail the request (telemetry is best effort).

@@ -15,7 +15,27 @@ export const RETENTION_DAYS = {
   ping_countries: 90,
   fetch_errors: 90,
   error_log: 90,
+  daily_caps: 90,
 };
+
+/**
+ * Bump the per-day counter `name` and return a statement inserting `insert`
+ * (an INSERT ... SELECT ... without a WHERE) only while the counter is at
+ * most `cap`. Both go in one batch, which D1 runs as a transaction, so the
+ * cap holds under concurrency and costs one counter-row read per insert.
+ */
+function capped(db, name, date, cap, insertSql, args) {
+  const n = args.length;
+  return [
+    db.prepare(
+      `INSERT INTO daily_caps (name, date, n) VALUES (?1, ?2, 1)
+       ON CONFLICT (name, date) DO UPDATE SET n = n + 1`,
+    ).bind(name, date),
+    db.prepare(
+      `${insertSql} WHERE (SELECT n FROM daily_caps WHERE name = ?${n + 1} AND date = ?${n + 2}) <= ?${n + 3}`,
+    ).bind(...args, name, date, cap),
+  ];
+}
 
 /** Most failure reports kept per day in error_log. */
 export const ERROR_LOG_DAILY_CAP = 1000;
@@ -47,11 +67,10 @@ export async function recordPing(db, { date, event, os, version, country, failur
         `INSERT INTO fetch_errors (date, domain, error, n) VALUES (?1, ?2, ?3, 1)
          ON CONFLICT (date, domain, error) DO UPDATE SET n = n + 1`,
       ).bind(date, failure.domain, failure.error),
-      db.prepare(
+      ...capped(db, "error_log", date, ERROR_LOG_DAILY_CAP,
         `INSERT INTO error_log (date, domain, status, error, version, os, pro)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
-         WHERE (SELECT count(*) FROM error_log WHERE date = ?1) < ?8`,
-      ).bind(date, failure.domain, failure.status, failure.error, version, os, failure.pro, ERROR_LOG_DAILY_CAP),
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7`,
+        [date, failure.domain, failure.status, failure.error, version, os, failure.pro]),
     );
   }
   await db.batch(stmts);
@@ -88,17 +107,16 @@ export async function recordEvent(db, e) {
 }
 
 /**
- * Store one feedback record unless `cap` records already exist for its
- * day. The check and insert are one statement, so concurrent requests
- * can't overshoot the cap. Returns whether the record was stored.
+ * Store one feedback record unless `cap` have already been accepted for
+ * its day (see `capped`). Returns whether the record was stored.
  */
 export async function storeFeedback(db, r, cap) {
-  const res = await db.prepare(
+  const results = await db.batch(capped(db, "feedback", r.date, cap,
     `INSERT INTO feedback (id, date, kind, task, tried, failure, host, tool, country, version, os, at)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
-     WHERE (SELECT count(*) FROM feedback WHERE date = ?2) < ?13`,
-  ).bind(r.id, r.date, r.kind, r.task, r.tried, r.failure, r.host, r.tool, r.country, r.version, r.os, r.at, cap).run();
-  return (res.meta && res.meta.changes) > 0;
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12`,
+    [r.id, r.date, r.kind, r.task, r.tried, r.failure, r.host, r.tool, r.country, r.version, r.os, r.at]));
+  const res = results[1];
+  return (res && res.meta && res.meta.changes) > 0;
 }
 
 /**
@@ -114,11 +132,16 @@ export async function summaryRows(db, since, limit) {
      FROM events WHERE date >= ?1
      GROUP BY host, strategy ORDER BY fetches DESC LIMIT ?2`,
   ).bind(since, limit).all();
+  // Dimensions for just the rows returned, through event_dims_host, so a
+  // cache miss reads O(limit) host histories rather than the whole week.
   const { results: dims } = await db.prepare(
-    `SELECT host, strategy, dim, value, sum(n) AS n
-     FROM event_dims WHERE date >= ?1 AND dim IN ('status', 'error_kind', 'tool')
-     GROUP BY host, strategy, dim, value`,
-  ).bind(since).all();
+    `SELECT d.host, d.strategy, d.dim, d.value, sum(d.n) AS n
+     FROM (SELECT host, strategy FROM events WHERE date >= ?1
+           GROUP BY host, strategy ORDER BY sum(fetches) DESC LIMIT ?2) AS top
+     JOIN event_dims AS d ON d.host = top.host AND d.strategy = top.strategy AND d.date >= ?1
+     WHERE d.dim IN ('status', 'error_kind', 'tool')
+     GROUP BY d.host, d.strategy, d.dim, d.value`,
+  ).bind(since, limit).all();
   const byKey = new Map(rows.map(r => [`${r.host}|${r.strategy}`, {
     ...r, status_dist: {}, error_kind_dist: {}, tool_dist: {},
   }]));

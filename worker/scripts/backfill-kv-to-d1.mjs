@@ -9,7 +9,10 @@
 // Reads every evt:, ping:, pingc:, errors:, errorlog: and fb: key (about
 // one KV read per key) and prints upserts that ADD to existing counts, so
 // it merges with whatever the D1-backed worker has already recorded. Run it
-// once, after deploying that worker: running it twice double-counts.
+// once, after deploying that worker. The file's first statement records the
+// run in backfill_runs, so executing it a second time fails at that
+// statement instead of double-counting. If a run fails partway, check what
+// landed before retrying.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,14 +33,18 @@ function bulkGet(keys) {
     const file = join(dir, "keys.json");
     writeFileSync(file, JSON.stringify(keys.slice(i, i + 100)));
     const text = wrangler(["kv", "bulk", "get", file]);
-    Object.assign(out, JSON.parse(text.slice(text.indexOf("{"))));
+    // wrangler can print status lines around the JSON object.
+    Object.assign(out, JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)));
   }
   return out;
 }
 
 const q = v => (v === null || v === undefined ? "NULL" : `'${String(v).replace(/'/g, "''")}'`);
 const int = v => (Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : 0);
-const sql = [];
+const sql = [
+  "CREATE TABLE IF NOT EXISTS backfill_runs (name TEXT PRIMARY KEY, at TEXT NOT NULL);",
+  `INSERT INTO backfill_runs (name, at) VALUES ('kv-to-d1', '${new Date().toISOString()}');`,
+];
 const upsert = (table, cols, vals, conflict, sets) =>
   sql.push(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${vals.join(", ")}) ON CONFLICT (${conflict.join(", ")}) DO UPDATE SET ${sets};`);
 const dimUpsert = (date, host, strategy, dim, value, n) =>

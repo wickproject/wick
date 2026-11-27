@@ -29,6 +29,10 @@ CREATE TABLE event_dims (
   PRIMARY KEY (date, host, strategy, dim, value)
 ) WITHOUT ROWID;
 
+-- Lets the public summary fetch dimensions for just its top rows instead
+-- of scanning every host's dimensions for the week.
+CREATE INDEX event_dims_host ON event_dims (host, strategy, date);
+
 -- Daily usage pings (was ping:<date>:<event>:<os>:<version>). The old
 -- ping:<date>:total counter is SUM(n) for the day. 90-day retention.
 CREATE TABLE pings (
@@ -89,3 +93,13 @@ CREATE TABLE feedback (
   at      TEXT NOT NULL
 );
 CREATE INDEX feedback_date ON feedback (date);
+
+-- Per-day counters behind the error_log and feedback caps. Checking one
+-- counter row costs one row read, where count(*) over the day's records
+-- would cost up to the cap on every insert. Pruned with the 90-day tables.
+CREATE TABLE daily_caps (
+  name TEXT    NOT NULL,
+  date TEXT    NOT NULL,
+  n    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (name, date)
+) WITHOUT ROWID;

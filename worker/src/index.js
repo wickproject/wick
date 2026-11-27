@@ -73,9 +73,9 @@ function isPrivateHost(hostname) {
 /**
  * Allowlist of transport-failure causes the client emits (see
  * fetch::classify_transport_error). The /v1/events endpoint is
- * unauthenticated, so we bound `error_kind_dist` to this fixed set rather
+ * unauthenticated, so we bound error_kind values to this fixed set rather
  * than a loose regex — otherwise a buggy/malicious client could spray
- * arbitrary [a-z_]{1,20} keys and inflate a day's KV value.
+ * arbitrary [a-z_]{1,20} values and grow event_dims without bound.
  */
 const ERROR_KINDS = new Set([
   "offline", "dns", "timeout", "reset", "refused",
@@ -109,15 +109,6 @@ function callerCountry(request) {
   return typeof c === "string" && /^[A-Z][A-Z0-9]$/.test(c) ? c : "XX";
 }
 
-/** Copy `{key: count}` entries from `src` into `dst` where `valid(key)`. */
-function mergeCounts(dst, src, valid) {
-  if (!src || typeof src !== "object") return;
-  for (const [k, count] of Object.entries(src)) {
-    const n = Number(count);
-    if (Number.isFinite(n) && valid(k)) dst[k] = (dst[k] || 0) + n;
-  }
-}
-const isCountry = k => /^[A-Z][A-Z0-9]$/.test(k);
 
 /**
  * Server-side pass of the client's scrub (`scrub` in rust/src/analytics.rs),
@@ -220,9 +211,10 @@ function maskDigitRuns(text) {
 
 /**
  * Ceiling on feedback records per UTC day, across all callers, enforced
- * atomically by the D1 insert (see storeFeedback). Each record writes two
- * rows (table + date index), so the cap uses at most 1% of the Workers
- * Free D1 budget of 100,000 rows written a day.
+ * atomically in D1 (see storeFeedback). Each accepted record writes about
+ * four rows (the row, its primary-key and date indexes, the day's counter),
+ * so the cap uses at most 2% of the Workers Free D1 budget of 100,000 rows
+ * written a day.
  */
 const FEEDBACK_DAILY_CAP = 500;
 
@@ -277,12 +269,15 @@ export default {
     // POST /ping with { "event": "install|fetch|activate", "version": "0.4.0", "os": "darwin" }
     // Error pings also carry { domain, status, error, pro }.
     if (request.method === "POST" && path === "/ping") {
-      const body = await request.json().catch(() => ({}));
+      const parsed = await request.json().catch(() => null);
+      const body = parsed && typeof parsed === "object" ? parsed : {};
       const field = (v, re) => (typeof v === "string" && re.test(v) ? v : "unknown");
       const event = field(body.event, /^[a-z_]{1,20}$/);
       const os = field(body.os, /^[a-z0-9_]{1,20}$/);
       const version = field(body.version, /^[0-9A-Za-z.+-]{1,20}$/);
-      const domain = typeof body.domain === "string" && /^[a-zA-Z0-9.-]{1,253}$/.test(body.domain)
+      // Hostname, or a bracketed IPv6 literal as url::Url::host_str gives it.
+      const domain = typeof body.domain === "string"
+        && /^([a-zA-Z0-9.-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])$/.test(body.domain)
         ? body.domain : null;
       const failure = event === "error" && domain ? {
         domain,
@@ -320,6 +315,7 @@ export default {
       } catch {
         return new Response("bad json\n", { status: 400, headers });
       }
+      if (!body || typeof body !== "object") return new Response("bad json\n", { status: 400, headers });
 
       // Hostnames follow RFC 952/1123 (letters, digits, dots, hyphens; at
       // most 253 chars). Strategies are ASCII word characters.
@@ -384,7 +380,8 @@ export default {
       } catch {
         return new Response("bad json\n", { status: 400, headers });
       }
-      const task = scrubText(body && body.task);
+      if (!body || typeof body !== "object") return new Response("bad json\n", { status: 400, headers });
+      const task = scrubText(body.task);
       if (!task) return new Response("task required\n", { status: 400, headers });
 
       const host = typeof body.host === "string" && /^[a-zA-Z0-9.-]{1,253}$/.test(body.host)
@@ -412,14 +409,17 @@ export default {
     // ── Public stats summary ─────────────────────────────────────
     //
     // GET /v1/stats/summary — 7-day per-(host, strategy) aggregate from D1,
-    // busiest 500 rows. Public, no auth. Cached 5 minutes in the Cloudflare
-    // edge cache (Cache API), so repeated views cost no D1 reads.
+    // busiest 500 rows. Public, no auth. Cached 15 minutes in the edge cache
+    // (Cache API), which is per Cloudflare location: each location that
+    // serves the page runs the queries at most once per 15 minutes.
     if (request.method === "GET" && path === "/v1/stats/summary") {
       const cache = typeof caches !== "undefined" ? caches.default : null;
       const cacheKey = new Request("https://releases.getwick.dev/v1/stats/summary?v=5");
       if (cache) {
-        const hit = await cache.match(cacheKey);
-        if (hit) return hit;
+        try {
+          const hit = await cache.match(cacheKey);
+          if (hit) return hit;
+        } catch { /* cache unavailable: compute below */ }
       }
 
       let raw = [];
@@ -458,10 +458,14 @@ export default {
         headers: {
           ...headers,
           "Content-Type": "application/json",
-          "Cache-Control": "public, max-age=300",
+          "Cache-Control": "public, max-age=900",
         },
       });
-      if (cache) await cache.put(cacheKey, response.clone());
+      if (cache) {
+        try {
+          await cache.put(cacheKey, response.clone());
+        } catch { /* serve uncached */ }
+      }
       return response;
     }
 
