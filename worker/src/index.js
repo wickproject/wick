@@ -1,6 +1,10 @@
 /**
  * Wick — Release Server + Telemetry
  *
+ * Telemetry (pings, per-fetch events, feedback) lives in the D1 database
+ * bound as TELEMETRY (src/telemetry.js); KV (SUBSCRIPTIONS) keeps only
+ * site rules and legacy Pro keys.
+ *
  * Public routes:
  *   GET  /install-pro.sh, /install-pro-mac.sh, /wick-tunnel
  *   GET  /financial-data
@@ -15,6 +19,11 @@
  *   POST /proxy/:key             → geo-proxy
  *   GET  /analytics/:key         → per-customer metrics dashboard
  */
+
+import {
+  recordPing, recordEvent, storeFeedback, summaryRows, legacyDailyTotals,
+  pruneTelemetry, utcDate,
+} from "./telemetry.js";
 
 // ── Helpers ─────────────────────────────────────────────────
 
@@ -210,16 +219,19 @@ function maskDigitRuns(text) {
 }
 
 /**
- * Ceiling on feedback records per UTC day, across all callers. Each record
- * costs two KV writes (record + counter), and Workers Free allows about
- * 1,000 KV writes a day shared with fetch telemetry, so this stays small.
- * KV has no atomic increment: concurrent requests in the same moment can
- * overshoot it a little. FEEDBACK_LIMITER bounds that per caller; a strict
- * global cap would need a Durable Object.
+ * Ceiling on feedback records per UTC day, across all callers, enforced
+ * atomically by the D1 insert (see storeFeedback). Each record writes two
+ * rows (table + date index), so the cap uses at most 1% of the Workers
+ * Free D1 budget of 100,000 rows written a day.
  */
-const FEEDBACK_DAILY_CAP = 100;
+const FEEDBACK_DAILY_CAP = 500;
 
 export default {
+  // Daily cron (wrangler.toml [triggers]): drop telemetry past retention.
+  async scheduled(_controller, env) {
+    await pruneTelemetry(env.TELEMETRY);
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -263,54 +275,30 @@ export default {
 
     // Usage ping — lightweight, no PII. Tracks installs + active users.
     // POST /ping with { "event": "install|fetch|activate", "version": "0.4.0", "os": "darwin" }
+    // Error pings also carry { domain, status, error, pro }.
     if (request.method === "POST" && path === "/ping") {
       const body = await request.json().catch(() => ({}));
-      const event = body.event || "unknown";
-      const version = body.version || "unknown";
-      const os = body.os || "unknown";
-      const date = new Date().toISOString().split("T")[0]; // YYYY-MM-DD
-
-      // Increment counters in KV
-      const key = `ping:${date}:${event}:${os}:${version}`;
-      const current = parseInt(await env.SUBSCRIPTIONS.get(key) || "0");
-      await env.SUBSCRIPTIONS.put(key, String(current + 1), { expirationTtl: 90 * 86400 });
-
-      // Daily counter per caller country, so active installs can be split
-      // by where agents run. Separate prefix keeps the ping: key format.
-      if (/^[a-z_]{1,20}$/.test(event)) {
-        const countryKey = `pingc:${date}:${event}:${callerCountry(request)}`;
-        // Best effort: a KV write limit on this counter must not break the
-        // legacy ping handling below.
-        try {
-          const cCount = parseInt(await env.SUBSCRIPTIONS.get(countryKey) || "0");
-          await env.SUBSCRIPTIONS.put(countryKey, String(cCount + 1), { expirationTtl: 90 * 86400 });
-        } catch { /* skip this count */ }
-      }
-
-      // Track daily totals
-      const totalKey = `ping:${date}:total`;
-      const total = parseInt(await env.SUBSCRIPTIONS.get(totalKey) || "0");
-      await env.SUBSCRIPTIONS.put(totalKey, String(total + 1), { expirationTtl: 90 * 86400 });
-
-      // For error events, track which domains fail most
-      if (event === "error" && body.domain) {
-        const domainKey = `errors:${date}:${body.domain}:${body.error || "unknown"}`;
-        const domainCount = parseInt(await env.SUBSCRIPTIONS.get(domainKey) || "0");
-        await env.SUBSCRIPTIONS.put(domainKey, String(domainCount + 1), { expirationTtl: 90 * 86400 });
-
-        // Append to daily error log (last 100 errors)
-        const logKey = `errorlog:${date}`;
-        const log = await env.SUBSCRIPTIONS.get(logKey) || "";
-        const entry = `${body.domain}|${body.status}|${body.error}|${body.version}|${body.os}|${body.pro}\n`;
-        if (log.length < 50000) { // cap at ~50KB per day
-          await env.SUBSCRIPTIONS.put(logKey, log + entry, { expirationTtl: 90 * 86400 });
-        }
-      }
-
+      const field = (v, re) => (typeof v === "string" && re.test(v) ? v : "unknown");
+      const event = field(body.event, /^[a-z_]{1,20}$/);
+      const os = field(body.os, /^[a-z0-9_]{1,20}$/);
+      const version = field(body.version, /^[0-9A-Za-z.+-]{1,20}$/);
+      const domain = typeof body.domain === "string" && /^[a-zA-Z0-9.-]{1,253}$/.test(body.domain)
+        ? body.domain : null;
+      const failure = event === "error" && domain ? {
+        domain,
+        error: field(body.error, /^[a-z_]{1,32}$/),
+        status: Number.isInteger(body.status) ? String(body.status) : null,
+        pro: typeof body.pro === "boolean" ? String(body.pro) : null,
+      } : null;
+      try {
+        await recordPing(env.TELEMETRY, {
+          date: utcDate(), event, os, version, country: callerCountry(request), failure,
+        });
+      } catch { /* telemetry is best effort: never fail the ping */ }
       return new Response("ok\n", { status: 200, headers });
     }
 
-    // ── Per-fetch telemetry (KV-backed) ──────────────────────────
+    // ── Per-fetch telemetry ─────────────────────────────────────
     //
     // POST /v1/events with body:
     // { "host": "nytimes.com", "strategy": "cef", "escalated_from": null|"cronet",
@@ -320,20 +308,11 @@ export default {
     //   "retry": true,                          // 0.13+: host failed < 5 min ago
     //   "version": "0.9.2", "os": "macos" }
     //
-    // The stored value also counts the caller's country (country_dist, from
-    // Cloudflare's request.cf.country), tools (tool_dist), retries and
-    // retries that succeeded. Failures minus successful retries approximates
-    // tasks the agent gave up on.
-    //
-    // Storage model: one KV key per (date, host, strategy) with a merged
-    // JSON value `{ fetches, successes, total_ms }`. Each event is a
-    // read-modify-write — matches the pattern the existing /ping counters
-    // use. Eventually consistent at high concurrency (some increments may
-    // be lost if two writes race in the same second), which is fine for
-    // telemetry.
-    //
-    // Cloudflare sees the caller IP at ingest but we don't persist it.
-    // Retention: 30 days via KV TTL.
+    // Stored in D1 (events + event_dims) as one row per (date, host,
+    // strategy) plus status, error-kind, tool and caller-country counts
+    // (country from Cloudflare's request.cf.country; the IP is never
+    // stored). Failures minus successful retries approximates tasks the
+    // agent gave up on. Retention: 30 days.
     if (request.method === "POST" && path === "/v1/events") {
       let body;
       try {
@@ -342,125 +321,39 @@ export default {
         return new Response("bad json\n", { status: 400, headers });
       }
 
-      // Reject absurdly long fields — RFC 1035 max hostname is 253 chars.
-      // Also validate character sets so the `:` delimiter in the KV key
-      // format `evt:<date>:<host>:<strategy>` can't be injected through
-      // either field. Hostnames follow RFC 952/1123 (letters, digits,
-      // dots, hyphens). Strategies are ASCII word characters.
+      // Hostnames follow RFC 952/1123 (letters, digits, dots, hyphens; at
+      // most 253 chars). Strategies are ASCII word characters.
       const host = String(body.host || "").slice(0, 253);
       const strategy = String(body.strategy || "").slice(0, 32);
       if (!host || !/^[a-zA-Z0-9.-]+$/.test(host)) {
-        return new Response("", { status: 204, headers });
+        return new Response(null, { status: 204, headers });
       }
       if (!strategy || !/^[a-zA-Z0-9_-]+$/.test(strategy)) {
-        return new Response("", { status: 204, headers });
+        return new Response(null, { status: 204, headers });
       }
 
-      // Normalize date to YYYY-MM-DD UTC to keep keys sortable.
-      const date = new Date().toISOString().split("T")[0];
-      const key = `evt:${date}:${host}:${strategy}`;
-
-      // Load + coerce the current aggregate. Anything that isn't a
-      // plain object with numeric fields (null, a string, something
-      // manually edited in the KV dashboard) is treated as "start
-      // fresh" so we never throw during increment or write back a
-      // poisoned value.
-      const existing = {
-        fetches: 0, successes: 0, total_ms: 0, status_dist: {}, error_kind_dist: {},
-        country_dist: {}, tool_dist: {}, retries: 0, retry_successes: 0,
-      };
-      const existingRaw = await env.SUBSCRIPTIONS.get(key);
-      if (existingRaw) {
-        try {
-          const parsed = JSON.parse(existingRaw);
-          if (parsed && typeof parsed === "object") {
-            const f = Number(parsed.fetches);
-            const s = Number(parsed.successes);
-            const t = Number(parsed.total_ms);
-            if (Number.isFinite(f)) existing.fetches = f;
-            if (Number.isFinite(s)) existing.successes = s;
-            if (Number.isFinite(t)) existing.total_ms = t;
-            // status_dist is a {statusCode: count} object. Older KV
-            // values won't have it; ignore non-objects defensively.
-            if (parsed.status_dist && typeof parsed.status_dist === "object") {
-              for (const [code, count] of Object.entries(parsed.status_dist)) {
-                const n = Number(count);
-                // Validate the status-code key too — only keep 0..999
-                // ASCII digits, since the key is taken from the
-                // payload and we don't want garbage in the bucket.
-                if (Number.isFinite(n) && /^\d{1,3}$/.test(code)) {
-                  existing.status_dist[code] = n;
-                }
-              }
-            }
-            // error_kind_dist: {cause: count} for transport failures. Older
-            // KV values won't have it; ignore non-objects defensively.
-            if (parsed.error_kind_dist && typeof parsed.error_kind_dist === "object") {
-              for (const [kind, count] of Object.entries(parsed.error_kind_dist)) {
-                const n = Number(count);
-                if (Number.isFinite(n) && isErrorKind(kind)) {
-                  existing.error_kind_dist[kind] = n;
-                }
-              }
-            }
-            mergeCounts(existing.country_dist, parsed.country_dist, isCountry);
-            mergeCounts(existing.tool_dist, parsed.tool_dist, isTool);
-            const r = Number(parsed.retries);
-            const rs = Number(parsed.retry_successes);
-            if (Number.isFinite(r)) existing.retries = r;
-            if (Number.isFinite(rs)) existing.retry_successes = rs;
-          }
-        } catch { /* corrupt JSON — start fresh */ }
-      }
-
-      existing.fetches += 1;
-      // Strict boolean: the endpoint is unauthenticated, so a truthy
-      // check would let `"false"` (a string) count as a success and
-      // skew the stats.
-      if (body.ok === true) existing.successes += 1;
-      const ms = Number(body.timing_ms) || 0;
-      if (ms > 0) existing.total_ms += Math.min(ms, 600000); // clamp at 10 min to avoid runaway sums
-
-      // Increment the bucket for this fetch's HTTP status. Treat unknown
-      // / missing as 0 ("transport / unknown") so the bucket stays
-      // populated even for cronet-transport-error events. Cap statuses
-      // to a sane range so a malformed payload can't spam unique keys.
+      // Strict boolean: the endpoint is unauthenticated, so a truthy check
+      // would let "false" (a string) count as a success.
+      const ok = body.ok === true;
+      const ms = Math.min(Math.max(Number(body.timing_ms) || 0, 0), 600000); // clamp at 10 min
+      // HTTP status bucket; unknown or missing is 0 ("transport / unknown").
       const rawStatus = Number(body.status);
-      const statusBucket = Number.isFinite(rawStatus) && rawStatus >= 0 && rawStatus < 1000
-        ? String(Math.trunc(rawStatus))
-        : "0";
-      existing.status_dist[statusBucket] = (existing.status_dist[statusBucket] || 0) + 1;
+      const status = Number.isFinite(rawStatus) && rawStatus >= 0 && rawStatus < 1000
+        ? Math.trunc(rawStatus) : 0;
+      // error_kind means "no HTTP response at all", so it only counts when
+      // the event failed with no status. This stops a client from attaching
+      // a cause to an HTTP error (e.g. 403) and skewing the stats.
+      const errorKind = !ok && status === 0 && isErrorKind(body.error_kind) ? body.error_kind : null;
 
-      // Record the transport-failure cause when present (offline / dns /
-      // reset / refused / timeout / unreachable / quic / connect / other).
-      // Only transport-error events carry it; HTTP responses omit it, so
-      // this stays empty for them. This is what lets the stats page and the
-      // self-improvement harness exclude user-side "offline" failures from
-      // "this site is hard" — see analytics::report_transport_error.
-      // error_kind means "no HTTP response at all" (transport failure), so it
-      // only counts when the event is not ok AND has no status (statusBucket
-      // "0"). The endpoint is unauthenticated; this stops a client from
-      // attaching a cause to an HTTP error (e.g. 403) and skewing the stats.
-      if (body.ok !== true && statusBucket === "0" && isErrorKind(body.error_kind)) {
-        existing.error_kind_dist[body.error_kind] =
-          (existing.error_kind_dist[body.error_kind] || 0) + 1;
-      }
-
-      const country = callerCountry(request);
-      existing.country_dist[country] = (existing.country_dist[country] || 0) + 1;
-      if (isTool(body.tool)) {
-        existing.tool_dist[body.tool] = (existing.tool_dist[body.tool] || 0) + 1;
-      }
-      if (body.retry === true) {
-        existing.retries += 1;
-        if (body.ok === true) existing.retry_successes += 1;
-      }
-
-      await env.SUBSCRIPTIONS.put(key, JSON.stringify(existing), {
-        expirationTtl: 30 * 86400,
-      });
-
-      return new Response("", { status: 204, headers });
+      try {
+        await recordEvent(env.TELEMETRY, {
+          date: utcDate(), host, strategy, ok, ms: Math.round(ms), status, errorKind,
+          country: callerCountry(request),
+          tool: isTool(body.tool) ? body.tool : null,
+          retry: body.retry === true,
+        });
+      } catch { /* best effort */ }
+      return new Response(null, { status: 204, headers });
     }
 
     // ── Agent feedback ───────────────────────────────────────────
@@ -471,12 +364,14 @@ export default {
     //   "version": "0.13.0", "os": "macos" }
     //
     // Sent by the wick_request_capability MCP tool when an agent can't get
-    // what its user needs. Each record is stored once under
-    // `fb:<date>:<uuid>` with the caller's country and a 30-day TTL; read
-    // them with `wrangler kv key list --prefix fb:`. Text is scrubbed again
-    // here in case the client didn't. The endpoint is unauthenticated, so
-    // each caller IP is rate limited (FEEDBACK_LIMITER, in memory, never
-    // stored) and a global daily cap bounds total writes.
+    // what its user needs. Each record goes to the D1 feedback table with
+    // the caller's country, kept 30 days; read them with
+    //   wrangler d1 execute wick-telemetry --remote \
+    //     --command "SELECT * FROM feedback ORDER BY at DESC LIMIT 50"
+    // Text is scrubbed again here in case the client didn't. The endpoint
+    // is unauthenticated, so each caller IP is rate limited
+    // (FEEDBACK_LIMITER, in memory, never stored) and a daily cap, checked
+    // atomically by the insert, bounds total records.
     if (request.method === "POST" && path === "/v1/feedback") {
       if (env.FEEDBACK_LIMITER) {
         const ip = request.headers.get("cf-connecting-ip") || "unknown";
@@ -492,191 +387,82 @@ export default {
       const task = scrubText(body && body.task);
       if (!task) return new Response("task required\n", { status: 400, headers });
 
-      const date = new Date().toISOString().split("T")[0];
-      const countKey = `fbcount:${date}`;
-      const count = parseInt(await env.SUBSCRIPTIONS.get(countKey) || "0");
-      if (count >= FEEDBACK_DAILY_CAP) return new Response(null, { status: 204, headers });
-      // Fail closed: if the counter can't be written (KV allows about one
-      // write per second to a key), drop the record rather than store it
-      // uncounted.
-      try {
-        await env.SUBSCRIPTIONS.put(countKey, String(count + 1), { expirationTtl: 2 * 86400 });
-      } catch {
-        return new Response(null, { status: 204, headers });
-      }
-
       const host = typeof body.host === "string" && /^[a-zA-Z0-9.-]{1,253}$/.test(body.host)
         ? body.host : null;
-      const record = {
-        kind: body.kind === "capability_request" ? body.kind : "other",
-        task,
-        tried: scrubText(body.tried),
-        failure: scrubText(body.failure),
-        host,
-        tool: isTool(body.tool) ? body.tool : null,
-        country: callerCountry(request),
-        version: typeof body.version === "string" && /^[0-9A-Za-z.+-]{1,20}$/.test(body.version) ? body.version : null,
-        os: typeof body.os === "string" && /^[a-z0-9_]{1,20}$/.test(body.os) ? body.os : null,
-        at: new Date().toISOString(),
-      };
-      await env.SUBSCRIPTIONS.put(`fb:${date}:${crypto.randomUUID()}`, JSON.stringify(record), {
-        expirationTtl: 30 * 86400,
-      });
+      const now = new Date();
+      try {
+        await storeFeedback(env.TELEMETRY, {
+          id: crypto.randomUUID(),
+          date: now.toISOString().split("T")[0],
+          kind: body.kind === "capability_request" ? body.kind : "other",
+          task,
+          tried: scrubText(body.tried),
+          failure: scrubText(body.failure),
+          host,
+          tool: isTool(body.tool) ? body.tool : null,
+          country: callerCountry(request),
+          version: typeof body.version === "string" && /^[0-9A-Za-z.+-]{1,20}$/.test(body.version) ? body.version : null,
+          os: typeof body.os === "string" && /^[a-z0-9_]{1,20}$/.test(body.os) ? body.os : null,
+          at: now.toISOString(),
+        }, FEEDBACK_DAILY_CAP);
+      } catch { /* best effort */ }
       return new Response(null, { status: 204, headers });
     }
 
     // ── Public stats summary ─────────────────────────────────────
     //
-    // GET /v1/stats/summary — 7-day aggregate of the KV event counters,
-    // cached 5 minutes. Public, no auth. Refreshing on a cache miss
-    // scans across the 7-day window with a single global cap of 5000
-    // KV keys, so keep the cache honest.
+    // GET /v1/stats/summary — 7-day per-(host, strategy) aggregate from D1,
+    // busiest 500 rows. Public, no auth. Cached 5 minutes in the Cloudflare
+    // edge cache (Cache API), so repeated views cost no D1 reads.
     if (request.method === "GET" && path === "/v1/stats/summary") {
-      // v2 added per-row status_dist; bumping the key ensures the
-      // first request after deploy rebuilds the cached payload in the
-      // new shape instead of serving stale v1 JSON for up to 5 minutes.
-      const cacheKey = "stats:summary:v4";
-      const cached = await env.SUBSCRIPTIONS.get(cacheKey);
-      if (cached) {
-        return new Response(cached, {
-          headers: {
-            ...headers,
-            "Content-Type": "application/json",
-            "Cache-Control": "public, max-age=300",
-          },
-        });
+      const cache = typeof caches !== "undefined" ? caches.default : null;
+      const cacheKey = new Request("https://releases.getwick.dev/v1/stats/summary?v=5");
+      if (cache) {
+        const hit = await cache.match(cacheKey);
+        if (hit) return hit;
       }
 
-      // Aggregate across the last 7 days.
-      const now = new Date();
-      const dates = [];
-      for (let i = 0; i < 7; i++) {
-        const d = new Date(now.getTime() - i * 86400_000);
-        dates.push(d.toISOString().split("T")[0]);
+      let raw = [];
+      try {
+        raw = await summaryRows(env.TELEMETRY, utcDate(6), 500);
+      } catch {
+        return new Response("stats unavailable\n", { status: 503, headers });
       }
+      const rows = raw.map(r => ({
+        host: r.host,
+        strategy: r.strategy,
+        fetches: r.fetches,
+        successes: r.successes,
+        success_rate: r.fetches > 0 ? r.successes / r.fetches : 0,
+        // No real p50 without raw samples — use mean_ms as an approximation.
+        p50_ms: r.fetches > 0 ? Math.round(r.total_ms / r.fetches) : 0,
+        // Per-status counts so the page can show "404×5, 502×2" instead of
+        // just a red bar.
+        status_dist: r.status_dist,
+        // Per-cause counts for transport failures, so a row reading 0%
+        // success can be split into "offline×20" (user's network — ignore)
+        // vs "reset×20" (the site is actively blocking — a real signal).
+        error_kind_dist: r.error_kind_dist,
+        // Country stays out of this public summary: per-host country counts
+        // can single out one user. Query event_dims in D1 for it.
+        tool_dist: r.tool_dist,
+        retries: r.retries,
+        retry_successes: r.retry_successes,
+      }));
 
-      // Keep the accumulation small: one entry per (host, strategy).
-      const agg = new Map(); // key: `${host}|${strategy}` → { host, strategy, fetches, successes, total_ms }
-
-      // Single global cap across all 7 days — prevents a pathological
-      // 7 * per_day_cap worst case. Each scanned key is a read-modify-
-      // write aggregate (already de-duped per host+strategy+day at
-      // ingest), so 5000 keys is comfortably more than we expect
-      // and leaves headroom under Workers CPU limits.
-      const SCAN_CAP = 5000;
-      let scanned = 0;
-      outer:
-      for (const date of dates) {
-        let cursor = undefined;
-        do {
-          const list = await env.SUBSCRIPTIONS.list({
-            prefix: `evt:${date}:`,
-            limit: 1000,
-            cursor,
-          });
-          for (const k of list.keys) {
-            if (scanned >= SCAN_CAP) {
-              // Stop paginating further — not just the inner loop.
-              break outer;
-            }
-            scanned++;
-            const raw = await env.SUBSCRIPTIONS.get(k.name);
-            if (!raw) continue;
-            let v;
-            try { v = JSON.parse(raw); } catch { continue; }
-            // Key format: evt:YYYY-MM-DD:host:strategy
-            const rest = k.name.slice(`evt:${date}:`.length);
-            const lastColon = rest.lastIndexOf(":");
-            if (lastColon < 0) continue;
-            const host = rest.slice(0, lastColon);
-            const strategy = rest.slice(lastColon + 1);
-            const aggKey = `${host}|${strategy}`;
-            const cur = agg.get(aggKey) || {
-              host, strategy, fetches: 0, successes: 0, total_ms: 0, status_dist: {}, error_kind_dist: {},
-              tool_dist: {}, retries: 0, retry_successes: 0,
-            };
-            // Coerce each field via Number() and ignore non-finite
-            // values — a stringly-typed stored value (`"1"`) would
-            // otherwise turn `cur.fetches` into a string and break
-            // arithmetic + sorting downstream.
-            const fetches = Number(v.fetches);
-            const successes = Number(v.successes);
-            const totalMs = Number(v.total_ms);
-            if (Number.isFinite(fetches)) cur.fetches += fetches;
-            if (Number.isFinite(successes)) cur.successes += successes;
-            if (Number.isFinite(totalMs)) cur.total_ms += totalMs;
-            // Merge status_dist across days. Older daily values may
-            // not have it (pre-v2 ingest); just skip those.
-            if (v.status_dist && typeof v.status_dist === "object") {
-              for (const [code, count] of Object.entries(v.status_dist)) {
-                const n = Number(count);
-                if (Number.isFinite(n) && /^\d{1,3}$/.test(code)) {
-                  cur.status_dist[code] = (cur.status_dist[code] || 0) + n;
-                }
-              }
-            }
-            // Merge transport-failure causes across days (same shape as
-            // status_dist). Pre-error_kind events simply don't contribute.
-            if (v.error_kind_dist && typeof v.error_kind_dist === "object") {
-              for (const [kind, count] of Object.entries(v.error_kind_dist)) {
-                const n = Number(count);
-                if (Number.isFinite(n) && isErrorKind(kind)) {
-                  cur.error_kind_dist[kind] = (cur.error_kind_dist[kind] || 0) + n;
-                }
-              }
-            }
-            mergeCounts(cur.tool_dist, v.tool_dist, isTool);
-            const vr = Number(v.retries);
-            const vrs = Number(v.retry_successes);
-            if (Number.isFinite(vr)) cur.retries += vr;
-            if (Number.isFinite(vrs)) cur.retry_successes += vrs;
-            agg.set(aggKey, cur);
-          }
-          cursor = list.list_complete ? undefined : list.cursor;
-        } while (cursor);
-      }
-
-      const rows = [...agg.values()]
-        .map(r => ({
-          host: r.host,
-          strategy: r.strategy,
-          fetches: r.fetches,
-          successes: r.successes,
-          success_rate: r.fetches > 0 ? r.successes / r.fetches : 0,
-          // No real p50 without raw samples — use mean_ms as an approximation.
-          p50_ms: r.fetches > 0 ? Math.round(r.total_ms / r.fetches) : 0,
-          // Per-status counts so the page can show "404×5, 502×2" instead
-          // of just a red bar. Pre-v2 events won't contribute here, so
-          // historical rows may sum to less than `fetches`.
-          status_dist: r.status_dist || {},
-          // Per-cause counts for transport failures, so a row reading 0%
-          // success can be split into "offline×20" (user's network — ignore)
-          // vs "reset×20" (the site is actively blocking — a real signal).
-          error_kind_dist: r.error_kind_dist || {},
-          // country_dist stays out of this public summary: per-host
-          // country counts can single out one user. Read it from KV.
-          tool_dist: r.tool_dist,
-          retries: r.retries,
-          retry_successes: r.retry_successes,
-        }))
-        .sort((a, b) => b.fetches - a.fetches)
-        .slice(0, 500);
-
-      const payload = JSON.stringify({
+      const response = new Response(JSON.stringify({
         generated_at: new Date().toISOString(),
         window_days: 7,
         rows,
-      });
-
-      await env.SUBSCRIPTIONS.put(cacheKey, payload, { expirationTtl: 300 });
-
-      return new Response(payload, {
+      }), {
         headers: {
           ...headers,
           "Content-Type": "application/json",
           "Cache-Control": "public, max-age=300",
         },
       });
+      if (cache) await cache.put(cacheKey, response.clone());
+      return response;
     }
 
     // ── Curated site-rules (the evolving "known behaviors" list) ─────────
@@ -758,7 +544,7 @@ export default {
       });
     }
 
-    // Analytics dashboard — simple KV-based metrics
+    // Analytics dashboard — daily ping totals from D1
     // GET /analytics/:key (requires API key)
     if (path.match(/^\/analytics\/([^/]+)$/)) {
       const analyticsKey = path.match(/^\/analytics\/([^/]+)$/)[1];
@@ -771,19 +557,12 @@ export default {
         return new Response("Unauthorized\n", { status: 403, headers });
       }
 
-      // Get last 7 days of data
-      // Check all known OS/version combos since pings store as ping:date:event:os:version
-      const osVersions = ["macos:0.5.0", "darwin:0.5.0", "macos:unknown", "darwin:unknown", "linux:0.5.0", "linux:unknown"];
-      const days = [];
-      for (let i = 0; i < 7; i++) {
-        const d = new Date(Date.now() - i * 86400000).toISOString().split("T")[0];
-        const total = parseInt(await env.SUBSCRIPTIONS.get(`ping:${d}:total`) || "0");
-        let installs = 0, fetches = 0;
-        for (const ov of osVersions) {
-          installs += parseInt(await env.SUBSCRIPTIONS.get(`ping:${d}:install:${ov}`) || "0");
-          fetches += parseInt(await env.SUBSCRIPTIONS.get(`ping:${d}:fetch:${ov}`) || "0");
-        }
-        days.push({ date: d, total, installs, fetches });
+      // Last 7 days of pings from D1, across every OS and version.
+      let days;
+      try {
+        days = await legacyDailyTotals(env.TELEMETRY, Array.from({ length: 7 }, (_, i) => utcDate(i)));
+      } catch {
+        return new Response("analytics unavailable\n", { status: 503, headers });
       }
 
       return new Response(JSON.stringify({ days }, null, 2), {

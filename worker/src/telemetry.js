@@ -1,0 +1,152 @@
+/**
+ * Telemetry storage in D1 (binding TELEMETRY; schema in
+ * migrations/0001_telemetry.sql). Every counter is an upsert, so
+ * concurrent increments are never lost, and each request's writes go in
+ * one batch (one round trip). Callers validate and normalize inputs; this
+ * module only binds them as parameters.
+ */
+
+/** Days kept per table, enforced by `pruneTelemetry` from the daily cron. */
+export const RETENTION_DAYS = {
+  events: 30,
+  event_dims: 30,
+  feedback: 30,
+  pings: 90,
+  ping_countries: 90,
+  fetch_errors: 90,
+  error_log: 90,
+};
+
+/** Most failure reports kept per day in error_log. */
+export const ERROR_LOG_DAILY_CAP = 1000;
+
+/** YYYY-MM-DD in UTC, `daysAgo` days before `now`. */
+export function utcDate(daysAgo = 0, now = Date.now()) {
+  return new Date(now - daysAgo * 86400000).toISOString().split("T")[0];
+}
+
+/**
+ * One usage ping. `country` is always counted; `failure` (domain, error,
+ * status, pro, for event "error") also updates fetch_errors and appends
+ * to the capped error_log.
+ */
+export async function recordPing(db, { date, event, os, version, country, failure }) {
+  const stmts = [
+    db.prepare(
+      `INSERT INTO pings (date, event, os, version, n) VALUES (?1, ?2, ?3, ?4, 1)
+       ON CONFLICT (date, event, os, version) DO UPDATE SET n = n + 1`,
+    ).bind(date, event, os, version),
+    db.prepare(
+      `INSERT INTO ping_countries (date, event, country, n) VALUES (?1, ?2, ?3, 1)
+       ON CONFLICT (date, event, country) DO UPDATE SET n = n + 1`,
+    ).bind(date, event, country),
+  ];
+  if (failure) {
+    stmts.push(
+      db.prepare(
+        `INSERT INTO fetch_errors (date, domain, error, n) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT (date, domain, error) DO UPDATE SET n = n + 1`,
+      ).bind(date, failure.domain, failure.error),
+      db.prepare(
+        `INSERT INTO error_log (date, domain, status, error, version, os, pro)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE (SELECT count(*) FROM error_log WHERE date = ?1) < ?8`,
+      ).bind(date, failure.domain, failure.status, failure.error, version, os, failure.pro, ERROR_LOG_DAILY_CAP),
+    );
+  }
+  await db.batch(stmts);
+}
+
+/**
+ * One fetch event: bumps the (date, host, strategy) row and one row per
+ * dimension present (status always; country always; tool and error_kind
+ * when given).
+ */
+export async function recordEvent(db, e) {
+  const dims = [["status", e.status], ["country", e.country]];
+  if (e.tool) dims.push(["tool", e.tool]);
+  if (e.errorKind) dims.push(["error_kind", e.errorKind]);
+  const stmts = [
+    db.prepare(
+      `INSERT INTO events (date, host, strategy, fetches, successes, total_ms, retries, retry_successes)
+       VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7)
+       ON CONFLICT (date, host, strategy) DO UPDATE SET
+         fetches = fetches + 1,
+         successes = successes + excluded.successes,
+         total_ms = total_ms + excluded.total_ms,
+         retries = retries + excluded.retries,
+         retry_successes = retry_successes + excluded.retry_successes`,
+    ).bind(e.date, e.host, e.strategy, e.ok ? 1 : 0, e.ms, e.retry ? 1 : 0, e.retry && e.ok ? 1 : 0),
+    ...dims.map(([dim, value]) =>
+      db.prepare(
+        `INSERT INTO event_dims (date, host, strategy, dim, value, n) VALUES (?1, ?2, ?3, ?4, ?5, 1)
+         ON CONFLICT (date, host, strategy, dim, value) DO UPDATE SET n = n + 1`,
+      ).bind(e.date, e.host, e.strategy, dim, String(value)),
+    ),
+  ];
+  await db.batch(stmts);
+}
+
+/**
+ * Store one feedback record unless `cap` records already exist for its
+ * day. The check and insert are one statement, so concurrent requests
+ * can't overshoot the cap. Returns whether the record was stored.
+ */
+export async function storeFeedback(db, r, cap) {
+  const res = await db.prepare(
+    `INSERT INTO feedback (id, date, kind, task, tried, failure, host, tool, country, version, os, at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
+     WHERE (SELECT count(*) FROM feedback WHERE date = ?2) < ?13`,
+  ).bind(r.id, r.date, r.kind, r.task, r.tried, r.failure, r.host, r.tool, r.country, r.version, r.os, r.at, cap).run();
+  return (res.meta && res.meta.changes) > 0;
+}
+
+/**
+ * Per-(host, strategy) totals since `since` (inclusive), busiest first,
+ * with status, error-kind and tool distributions. Country is left out:
+ * this feeds the public summary, where per-host country counts could
+ * single out one user.
+ */
+export async function summaryRows(db, since, limit) {
+  const { results: rows } = await db.prepare(
+    `SELECT host, strategy, sum(fetches) AS fetches, sum(successes) AS successes,
+            sum(total_ms) AS total_ms, sum(retries) AS retries, sum(retry_successes) AS retry_successes
+     FROM events WHERE date >= ?1
+     GROUP BY host, strategy ORDER BY fetches DESC LIMIT ?2`,
+  ).bind(since, limit).all();
+  const { results: dims } = await db.prepare(
+    `SELECT host, strategy, dim, value, sum(n) AS n
+     FROM event_dims WHERE date >= ?1 AND dim IN ('status', 'error_kind', 'tool')
+     GROUP BY host, strategy, dim, value`,
+  ).bind(since).all();
+  const byKey = new Map(rows.map(r => [`${r.host}|${r.strategy}`, {
+    ...r, status_dist: {}, error_kind_dist: {}, tool_dist: {},
+  }]));
+  for (const d of dims) {
+    const row = byKey.get(`${d.host}|${d.strategy}`);
+    if (row) row[`${d.dim}_dist`][d.value] = d.n;
+  }
+  return [...byKey.values()];
+}
+
+/** Daily totals for the legacy /analytics dashboard: all pings, installs, fetches. */
+export async function legacyDailyTotals(db, dates) {
+  const { results } = await db.prepare(
+    `SELECT date, sum(n) AS total,
+            sum(CASE WHEN event = 'install' THEN n ELSE 0 END) AS installs,
+            sum(CASE WHEN event = 'fetch' THEN n ELSE 0 END) AS fetches
+     FROM pings WHERE date >= ?1 GROUP BY date`,
+  ).bind(dates[dates.length - 1]).all();
+  const byDate = new Map(results.map(r => [r.date, r]));
+  return dates.map(date => {
+    const r = byDate.get(date);
+    return { date, total: r ? r.total : 0, installs: r ? r.installs : 0, fetches: r ? r.fetches : 0 };
+  });
+}
+
+/** Delete rows older than each table's retention. Run daily. */
+export async function pruneTelemetry(db, now = Date.now()) {
+  await db.batch(Object.entries(RETENTION_DAYS).map(([table, days]) =>
+    db.prepare(`DELETE FROM ${table} WHERE date < ?1`).bind(utcDate(days, now)),
+  ));
+}

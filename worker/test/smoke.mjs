@@ -1,7 +1,10 @@
-// Runs the worker's telemetry and feedback endpoints against an in-memory
-// KV and fake Cloudflare requests. No dependencies: `node worker/test/smoke.mjs`.
+// Runs the worker's telemetry and feedback endpoints against a real
+// in-memory SQLite database (node:sqlite) wrapped to look like a D1
+// binding, with the production migration applied, and fake Cloudflare
+// requests. No dependencies: `node worker/test/smoke.mjs` (Node 22.13+).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 
 // Workers accept `new Response("", { status: 204 })`; Node's undici rejects
 // a body on 204, so drop it the way the Workers runtime effectively does.
@@ -12,19 +15,50 @@ globalThis.Response = class extends NodeResponse {
 
 const worker = (await import(new URL("../src/index.js", import.meta.url))).default;
 const cases = JSON.parse(readFileSync(new URL("./scrub-cases.json", import.meta.url), "utf8"));
+const migrationsDir = new URL("../migrations/", import.meta.url);
+const migrations = readdirSync(migrationsDir).filter(f => f.endsWith(".sql")).sort()
+  .map(f => readFileSync(new URL(f, migrationsDir), "utf8"));
+
+/**
+ * The subset of the D1 binding API the worker uses, over node:sqlite.
+ * D1's numbered `?1` placeholders bind from an object keyed "1", "2", ...
+ * in node:sqlite. batch() runs in one transaction, like D1.
+ */
+function d1(db) {
+  const params = args => Object.fromEntries(args.map((v, i) => [String(i + 1), v === undefined ? null : v]));
+  const runSync = (sql, args) => ({ success: true, meta: { changes: Number(db.prepare(sql).run(params(args)).changes) } });
+  const stmt = (sql, args = []) => ({
+    bind: (...a) => stmt(sql, a),
+    run: async () => runSync(sql, args),
+    first: async () => db.prepare(sql).get(params(args)) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(params(args)) }),
+    _runSync: () => runSync(sql, args),
+  });
+  return {
+    prepare: sql => stmt(sql),
+    async batch(stmts) {
+      db.exec("BEGIN");
+      try {
+        const out = stmts.map(s => s._runSync());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+  };
+}
 
 function makeEnv({ limiterAllows = true } = {}) {
-  const store = new Map();
+  const db = new DatabaseSync(":memory:");
+  for (const m of migrations) db.exec(m);
   return {
-    store,
-    SUBSCRIPTIONS: {
-      async get(k) { return store.has(k) ? store.get(k) : null; },
-      async put(k, v) { store.set(k, v); },
-      async list({ prefix }) {
-        return { keys: [...store.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })), list_complete: true };
-      },
-    },
+    db,
+    TELEMETRY: d1(db),
+    SUBSCRIPTIONS: { async get() { return null; }, async put() {} },
     FEEDBACK_LIMITER: { async limit() { return { success: limiterAllows }; } },
+    API_KEYS: JSON.stringify({ testkey: { active: true } }),
   };
 }
 
@@ -37,39 +71,87 @@ function req(path, body, country) {
 }
 
 const today = new Date().toISOString().split("T")[0];
-const feedbackRecords = env => [...env.store].filter(([k]) => k.startsWith("fb:")).map(([, v]) => JSON.parse(v));
+const all = (env, sql, ...a) => env.db.prepare(sql).all(...a);
+const dist = (env, dim) => Object.fromEntries(
+  all(env, "SELECT value, n FROM event_dims WHERE dim = ? ORDER BY value", dim).map(r => [r.value, r.n]));
+const feedbackRecords = env => all(env, "SELECT * FROM feedback ORDER BY at");
 
-// Events: country, tool and retry counts; unknown tools dropped.
+// Events: counts, retries, country/tool/status dimensions; unknown tools dropped.
 {
   const env = makeEnv();
   const ev = (o, c) => worker.fetch(req("/v1/events", { host: "comparis.ch", strategy: "cronet-blocked", ok: false, status: 403, timing_ms: 900, ...o }, c), env);
-  await ev({ tool: "wick_fetch" }, "CH");
+  assert.equal((await ev({ tool: "wick_fetch" }, "CH")).status, 204);
   await ev({ tool: "wick_fetch", retry: true }, "CH");
   await ev({ tool: "wick_fetch", retry: true, ok: true, status: 200 }, "DE");
   await ev({ tool: "not_a_tool" });
-  const v = JSON.parse(env.store.get(`evt:${today}:comparis.ch:cronet-blocked`));
-  assert.equal(v.fetches, 4);
-  assert.deepEqual(v.country_dist, { CH: 2, DE: 1, XX: 1 });
-  assert.deepEqual(v.tool_dist, { wick_fetch: 3 });
-  assert.equal(v.retries, 2);
-  assert.equal(v.retry_successes, 1);
+  const [row] = all(env, "SELECT * FROM events");
+  assert.deepEqual({ ...row }, {
+    date: today, host: "comparis.ch", strategy: "cronet-blocked",
+    fetches: 4, successes: 1, total_ms: 3600, retries: 2, retry_successes: 1,
+  });
+  assert.deepEqual(dist(env, "country"), { CH: 2, DE: 1, XX: 1 });
+  assert.deepEqual(dist(env, "tool"), { wick_fetch: 3 });
+  assert.deepEqual(dist(env, "status"), { 200: 1, 403: 3 });
+
+  // error_kind only counts for failures with no HTTP status.
+  await ev({ status: 0, error_kind: "reset" });
+  await ev({ status: 403, error_kind: "reset" });
+  await ev({ status: 0, error_kind: "bogus" });
+  assert.deepEqual(dist(env, "error_kind"), { reset: 1 });
+
+  // Bad host or strategy is ignored.
+  await worker.fetch(req("/v1/events", { host: "bad host!", strategy: "x" }), env);
+  assert.equal(all(env, "SELECT count(*) AS c FROM events")[0].c, 1);
 
   const summary = await (await worker.fetch(req("/v1/stats/summary"), env)).json();
-  const row = summary.rows.find(r => r.host === "comparis.ch");
-  assert.equal(row.country_dist, undefined, "public summary must not expose per-host countries");
-  assert.deepEqual(row.tool_dist, { wick_fetch: 3 });
-  assert.equal(row.retries, 2);
+  const s = summary.rows.find(r => r.host === "comparis.ch");
+  assert.equal(s.fetches, 7);
+  assert.equal(s.country_dist, undefined, "public summary must not expose per-host countries");
+  assert.deepEqual(s.tool_dist, { wick_fetch: 3 });
+  assert.deepEqual(s.error_kind_dist, { reset: 1 });
+  assert.equal(s.retries, 2);
+  assert.equal(s.p50_ms, 900);
 }
 
-// Pings: per-country daily counter.
+// Events: concurrent increments are never lost (the KV version lost them).
 {
   const env = makeEnv();
-  await worker.fetch(req("/ping", { event: "fetch", version: "0.13.0", os: "macos" }, "PT"), env);
-  assert.equal(env.store.get(`pingc:${today}:fetch:PT`), "1");
+  await Promise.all(Array.from({ length: 50 }, () =>
+    worker.fetch(req("/v1/events", { host: "a.example", strategy: "cronet", ok: true, status: 200, timing_ms: 1 }, "US"), env)));
+  assert.equal(all(env, "SELECT fetches FROM events")[0].fetches, 50);
+  assert.deepEqual(dist(env, "country"), { US: 50 });
+}
+
+// Pings: per-event/os/version and per-country counters, error details,
+// field validation, and the legacy /analytics dashboard.
+{
+  const env = makeEnv();
+  const ping = (b, c) => worker.fetch(req("/ping", b, c), env);
+  assert.equal((await ping({ event: "fetch", version: "0.13.0", os: "macos" }, "PT")).status, 200);
+  await ping({ event: "fetch", version: "0.13.0", os: "macos" }, "PT");
+  await ping({ event: "install", version: "0.13.0", os: "linux" }, "DE");
+  await ping({ event: "error", version: "0.13.0", os: "macos", domain: "w3.org", status: 403, error: "blocked", pro: true }, "US");
+  await ping({ event: "DROP TABLE", version: "x".repeat(50), os: 5 });
+  assert.deepEqual(all(env, "SELECT event, os, version, n FROM pings ORDER BY event, os").map(r => ({ ...r })), [
+    { event: "error", os: "macos", version: "0.13.0", n: 1 },
+    { event: "fetch", os: "macos", version: "0.13.0", n: 2 },
+    { event: "install", os: "linux", version: "0.13.0", n: 1 },
+    { event: "unknown", os: "unknown", version: "unknown", n: 1 },
+  ]);
+  assert.deepEqual(all(env, "SELECT event, country, n FROM ping_countries WHERE event = 'fetch'").map(r => ({ ...r })),
+    [{ event: "fetch", country: "PT", n: 2 }]);
+  assert.deepEqual({ ...all(env, "SELECT domain, error, n FROM fetch_errors")[0] }, { domain: "w3.org", error: "blocked", n: 1 });
+  assert.deepEqual({ ...all(env, "SELECT domain, status, error, pro FROM error_log")[0] },
+    { domain: "w3.org", status: "403", error: "blocked", pro: "true" });
+
+  const dash = await (await worker.fetch(req("/analytics/testkey"), env)).json();
+  assert.deepEqual(dash.days[0], { date: today, total: 5, installs: 1, fetches: 2 });
+  assert.equal(dash.days.length, 7);
+  assert.equal((await worker.fetch(req("/analytics/nope"), env)).status, 403);
 }
 
 // Feedback: server-side scrub matches the shared cases. Each case gets a
-// fresh KV so its assertions can only see its own record.
+// fresh database so its assertions can only see its own record.
 async function scrubViaWorker(text) {
   const env = makeEnv();
   const r = await worker.fetch(req("/v1/feedback", { kind: "capability_request", task: text, tool: "wick_request_capability" }, "CH"), env);
@@ -86,6 +168,7 @@ for (const c of cases) {
   assert.equal((await scrubViaWorker(rec.task)).task, rec.task, `second pass changed ${JSON.stringify(c.in)}`);
   assert.equal(rec.country, "CH");
   assert.equal(rec.tool, "wick_request_capability");
+  assert.equal(rec.date, today);
 }
 
 // Feedback: metadata is validated, and the length cap never splits a word.
@@ -100,7 +183,7 @@ for (const c of cases) {
   assert.ok(rec.task.split(" ").every(w => w === "word" || w === "[url:example.com]"), rec.task.slice(-30));
 }
 
-// Feedback: validation, per-caller limit, daily cap.
+// Feedback: validation, per-caller limit, and an atomic daily cap.
 {
   const env = makeEnv();
   assert.equal((await worker.fetch(req("/v1/feedback", { task: "" }), env)).status, 400);
@@ -109,16 +192,35 @@ for (const c of cases) {
   assert.equal((await worker.fetch(req("/v1/feedback", { task: "x" }), limited)).status, 429);
   assert.equal(feedbackRecords(limited).length, 0);
 
+  // 499 records already today; 20 concurrent posts may add exactly one.
   const full = makeEnv();
-  full.store.set(`fbcount:${today}`, "100");
-  assert.equal((await worker.fetch(req("/v1/feedback", { task: "x" }), full)).status, 204);
-  assert.equal(feedbackRecords(full).length, 0);
+  const ins = full.db.prepare("INSERT INTO feedback (id, date, kind, task, country, at) VALUES (?, ?, 'other', 'x', 'XX', ?)");
+  for (let i = 0; i < 499; i++) ins.run(`seed-${i}`, today, new Date().toISOString());
+  const rs = await Promise.all(Array.from({ length: 20 }, () =>
+    worker.fetch(req("/v1/feedback", { task: "late" }), full)));
+  assert.ok(rs.every(r => r.status === 204));
+  assert.equal(all(full, "SELECT count(*) AS c FROM feedback WHERE date = ?", today)[0].c, 500);
+}
 
-  const failing = makeEnv();
-  const put = failing.SUBSCRIPTIONS.put;
-  failing.SUBSCRIPTIONS.put = async (k, v) => { if (k.startsWith("fbcount:")) throw new Error("KV write limit"); return put(k, v); };
-  assert.equal((await worker.fetch(req("/v1/feedback", { task: "x" }), failing)).status, 204);
-  assert.equal(feedbackRecords(failing).length, 0, "counter write failure must not store an uncounted record");
+// Storage failures never fail the request (telemetry is best effort).
+{
+  const env = makeEnv();
+  env.TELEMETRY = { prepare: () => ({ bind: () => ({}) }), batch: async () => { throw new Error("D1 daily limit"); } };
+  assert.equal((await worker.fetch(req("/v1/events", { host: "a.example", strategy: "cronet", ok: true }), env)).status, 204);
+  assert.equal((await worker.fetch(req("/ping", { event: "fetch" }), env)).status, 200);
+}
+
+// Daily cron prunes rows past retention and keeps the rest.
+{
+  const env = makeEnv();
+  const day = n => new Date(Date.now() - n * 86400000).toISOString().split("T")[0];
+  const ev = env.db.prepare("INSERT INTO events (date, host, strategy, fetches) VALUES (?, 'h', 's', 1)");
+  ev.run(day(31)); ev.run(day(29));
+  const pg = env.db.prepare("INSERT INTO pings (date, event, os, version, n) VALUES (?, 'fetch', 'macos', '1', 1)");
+  pg.run(day(91)); pg.run(day(31));
+  await worker.scheduled({}, env);
+  assert.deepEqual(all(env, "SELECT date FROM events").map(r => r.date), [day(29)]);
+  assert.deepEqual(all(env, "SELECT date FROM pings").map(r => r.date), [day(31)]);
 }
 
 console.log("worker smoke tests passed");

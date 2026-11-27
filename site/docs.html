@@ -628,7 +628,7 @@ touch /tmp/.wick/no-telemetry</code></pre>
 <p>Either the env var or either marker file disables all telemetry — per-fetch reports, daily usage pings, and failure reports.</p>
 
 <h3>Retention</h3>
-<p>Event records are kept for 92 days (Cloudflare Analytics Engine default), then deleted.</p>
+<p>Per-fetch event records and capability requests are kept for 30 days, and daily usage pings and failure reports for 90 days. A daily job deletes anything older.</p>
 
 <h3>Why collect this at all</h3>
 <p>Without per-fetch signal, we can't tell the difference between "Wick works on 95% of sites we care about" and "Wick's success rate is collapsing." The data lets us ship fixes faster when a new anti-bot technique shows up. Hostnames are also essential because the fix for one site is often different from the fix for another — we need to know <em>which</em> sites are failing, not just that some are.</p>
