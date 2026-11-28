@@ -595,7 +595,7 @@ Options:
 <!-- ═══════════════════════════════════════════ -->
 <h2 id="telemetry">Telemetry</h2>
 
-<p>Wick reports anonymized per-fetch telemetry so we can see which sites work, which need the CEF renderer, and which are currently broken. A public stats page rendering this data is being added in a follow-up release.</p>
+<p>Wick reports anonymized per-fetch telemetry so we can see which sites work, which need the CEF renderer, and which are currently broken. The aggregated results are public on the <a href="/stats.html">stats page</a>. A site appears there only after it has been reported from at least two different countries in the past week, so one person's private hosts or niche browsing don't show up. On top of that, IP addresses, single-label names and private suffixes such as <code>.local</code> or <code>.internal</code> are filtered out (best effort).</p>
 
 <h3>What's collected</h3>
 <ul>
@@ -628,7 +628,7 @@ touch /tmp/.wick/no-telemetry</code></pre>
 <p>Either the env var or either marker file disables all telemetry — per-fetch reports, daily usage pings, and failure reports.</p>
 
 <h3>Retention</h3>
-<p>Event records are kept for 92 days (Cloudflare Analytics Engine default), then deleted.</p>
+<p>Per-fetch event records and capability requests are kept for 30 days, and daily usage pings and failure reports for 90 days. A daily job deletes anything older.</p>
 
 <h3>Why collect this at all</h3>
 <p>Without per-fetch signal, we can't tell the difference between "Wick works on 95% of sites we care about" and "Wick's success rate is collapsing." The data lets us ship fixes faster when a new anti-bot technique shows up. Hostnames are also essential because the fix for one site is often different from the fix for another — we need to know <em>which</em> sites are failing, not just that some are.</p>
