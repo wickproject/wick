@@ -190,6 +190,10 @@ function scrubWord(word) {
 }
 function scrubText(v) {
   if (typeof v !== "string") return null;
+  // Output is capped at FEEDBACK_MAX_CHARS, so bound the input too: the
+  // per-word edge-punctuation regexes backtrack quadratically on one huge
+  // word, and the endpoint is unauthenticated.
+  v = v.slice(0, FEEDBACK_MAX_CHARS * 4);
   const words = v.split(/\s+/).filter(Boolean).map(scrubWord).join(" ");
   return capWords(maskDigitRuns(words), FEEDBACK_MAX_CHARS) || null;
 }

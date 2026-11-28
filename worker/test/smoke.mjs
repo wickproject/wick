@@ -215,6 +215,14 @@ for (const c of cases) {
   assert.ok(rec.task.split(" ").every(w => w === "word" || w === "[url:example.com]"), rec.task.slice(-30));
 }
 
+// Feedback: a huge single word is scrubbed quickly.
+{
+  const env = makeEnv();
+  const t0 = Date.now();
+  await worker.fetch(req("/v1/feedback", { task: "(".repeat(500000) + "x" }), env);
+  assert.ok(Date.now() - t0 < 1000, "scrubText must stay bounded");
+}
+
 // Feedback: validation, per-caller limit, and an atomic daily cap.
 {
   const env = makeEnv();
