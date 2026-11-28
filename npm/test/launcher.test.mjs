@@ -138,12 +138,16 @@ try {
       env: { ...process.env, HOME: join(slow, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/slow` },
     });
     let err = "";
+    let scheduled = false;
     child.stderr.on("data", d => {
       err += d;
-      if (/downloading/.test(err)) setTimeout(() => {
-        sawTemp = temps().length > 0;
-        child.kill("SIGTERM");
-      }, 200);
+      if (!scheduled && /downloading/.test(err)) {
+        scheduled = true;
+        setTimeout(() => {
+          sawTemp = temps().length > 0;
+          child.kill("SIGTERM");
+        }, 200);
+      }
     });
     child.on("exit", (code, signal) => resolve({ code, signal }));
   });
@@ -151,6 +155,35 @@ try {
   assert.ok(killed.signal === "SIGTERM" || killed.code === 143, JSON.stringify(killed));
   assert.deepEqual(temps(), []);
   assert.ok(!existsSync(join(slow, "home", ".wick")), "nothing should fall back to HOME");
+
+  // Interrupted during the synchronous extract (a stub tar that sleeps):
+  // the signal is not lost. The launcher dies by it, and the server either
+  // never starts or receives the forwarded signal; no temp dir is left.
+  const stubDir = join(work, "slowtar");
+  mkdirSync(stubDir, { recursive: true });
+  writeFileSync(join(stubDir, "tar"), `#!/bin/sh\nsleep 2\nexec /usr/bin/tar "$@"\n`);
+  chmodSync(join(stubDir, "tar"), 0o755);
+  const ext = freshPackage();
+  const extParent = join(ext, "dist", VERSION);
+  const extKilled = await new Promise(resolve => {
+    const child = spawn(process.execPath, [join(ext, "bin/wick"), "serve"], {
+      env: { ...process.env, HOME: join(ext, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/redirect`,
+             PATH: `${stubDir}:${process.env.PATH}` },
+    });
+    let err = "", out = "", scheduled = false;
+    child.stdout.on("data", d => (out += d));
+    child.stderr.on("data", d => {
+      err += d;
+      if (!scheduled && /downloading/.test(err)) {
+        scheduled = true;
+        setTimeout(() => child.kill("SIGTERM"), 700);
+      }
+    });
+    child.on("exit", (code, signal) => resolve({ code, signal, out, err }));
+  });
+  assert.ok(extKilled.signal === "SIGTERM" || extKilled.code === 143, JSON.stringify(extKilled));
+  assert.doesNotMatch(extKilled.err, /Command failed/);
+  assert.deepEqual(existsSync(extParent) ? readdirSync(extParent).filter(n => n.startsWith(".tmp-")) : [], []);
 
   // A checksum mismatch installs nothing and runs nothing.
   const bad = freshPackage({ checksum: "0".repeat(64) });

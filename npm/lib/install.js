@@ -116,11 +116,11 @@ function download(url, dest) {
   });
 }
 
-// Remove temp dirs left by first runs that died mid-download without
+// Remove temp dirs left by first runs that died mid-install without
 // cleaning up (SIGKILL, a crash). Only ones untouched for a day: no live
 // download can be that old, since DEADLINE_MS ends every download long
 // before. Runs killed by an ordinary signal clean up after themselves
-// (see ensureBinary).
+// (bin/wick calls cleanupTemp).
 const STALE_TEMP_MS = 86400000;
 function sweepStaleTemps(parent) {
   let names = [];
@@ -165,19 +165,9 @@ async function ensureBinary() {
 
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   const tmp = fs.mkdtempSync(path.join(path.dirname(dir), ".tmp-"));
-  // An MCP client that gives up during startup kills us mid-download:
-  // remove the partial download before exiting.
-  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
-  const onSignal = sig => {
-    try {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    } catch { /* the day-old sweep gets it */ }
-    // Die by the same signal so our parent sees an interrupt, not an exit.
-    for (const s of signals) process.removeListener(s, onSignal);
-    process.kill(process.pid, sig);
-    setImmediate(() => process.exit(128 + (os.constants.signals[sig] || 0)));
-  };
-  for (const sig of signals) process.once(sig, onSignal);
+  // The launcher owns signal handling (bin/wick); if it is interrupted
+  // mid-install it calls cleanupTemp() before dying.
+  currentTemp = tmp;
   try {
     const tarball = path.join(tmp, asset.file);
     log(`downloading Wick ${VERSION} for ${PLATFORM} (first run only)...`);
@@ -199,16 +189,22 @@ async function ensureBinary() {
       if (!fs.existsSync(path.join(dir, "wick"))) throw e;
     }
     log("installed.");
-    // The checksum, tar and rename above are synchronous, so a signal that
-    // arrived during them is still queued. Let the event loop deliver it to
-    // onSignal before removing the handlers, or it would be lost and we'd
-    // go on to start the server.
-    await new Promise(resolve => setImmediate(resolve));
   } finally {
-    for (const sig of signals) process.removeListener(sig, onSignal);
-    fs.rmSync(tmp, { recursive: true, force: true });
+    cleanupTemp();
   }
   return result();
 }
 
-module.exports = { ensureBinary, VERSION, PLATFORM, ASSETS };
+let currentTemp = null;
+
+/** Remove the in-progress install's temp dir, if any. Never throws. */
+function cleanupTemp() {
+  const t = currentTemp;
+  currentTemp = null;
+  if (!t) return;
+  try {
+    fs.rmSync(t, { recursive: true, force: true });
+  } catch { /* the day-old sweep gets it */ }
+}
+
+module.exports = { ensureBinary, cleanupTemp, VERSION, PLATFORM, ASSETS };
