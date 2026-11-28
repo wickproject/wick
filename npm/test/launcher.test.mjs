@@ -139,12 +139,13 @@ try {
       env: { ...process.env, HOME: join(slow, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/slow` },
     });
     let err = "";
-    let scheduled = false;
+    let scheduled = false, timer = null;
+    child.on("exit", () => clearTimeout(timer));
     child.stderr.on("data", d => {
       err += d;
       if (!scheduled && /downloading/.test(err)) {
         scheduled = true;
-        setTimeout(() => {
+        timer = setTimeout(() => {
           sawTemp = temps().length > 0;
           child.kill("SIGTERM");
         }, 200);
@@ -157,60 +158,65 @@ try {
   assert.deepEqual(temps(), []);
   assert.ok(!existsSync(join(slow, "home", ".wick")), "nothing should fall back to HOME");
 
-  // Interrupted during the synchronous extract (a stub tar that sleeps):
-  // the signal is not lost. The launcher dies by it, and the server either
-  // never starts or receives the forwarded signal; no temp dir is left.
+  // A stub tar that marks when it starts, sleeps, then runs the real tar.
   const stubDir = join(work, "slowtar");
   mkdirSync(stubDir, { recursive: true });
   const realTar = execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim();
-  writeFileSync(join(stubDir, "tar"), `#!/bin/sh\nsleep 2\nexec "${realTar}" "$@"\n`);
+  writeFileSync(join(stubDir, "tar"), '#!/bin/sh\n: > "$TAR_MARKER"\nsleep 2\nexec "$REAL_TAR" "$@"\n');
   chmodSync(join(stubDir, "tar"), 0o755);
-  const ext = freshPackage();
-  const extParent = join(ext, "dist", VERSION);
-  const extKilled = await new Promise(resolve => {
-    const child = spawn(process.execPath, [join(ext, "bin/wick"), "sleep"], {
-      env: { ...process.env, HOME: join(ext, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/redirect`,
-             PATH: `${stubDir}:${process.env.PATH}` },
-    });
-    let err = "", out = "", scheduled = false;
-    child.stdout.on("data", d => (out += d));
-    child.stderr.on("data", d => {
-      err += d;
-      if (!scheduled && /downloading/.test(err)) {
-        scheduled = true;
-        setTimeout(() => child.kill("SIGTERM"), 700);
-      }
-    });
-    child.on("exit", (code, signal) => resolve({ code, signal, out, err }));
-  });
-  assert.ok(extKilled.signal === "SIGTERM" || extKilled.code === 143, JSON.stringify(extKilled));
-  assert.deepEqual(existsSync(extParent) ? readdirSync(extParent).filter(n => n.startsWith(".tmp-")) : [], []);
 
-  // Interrupting the whole process group (Ctrl-C) kills tar too: the
-  // failed extract is reported as the interrupt, not as an install error,
-  // and nothing is installed or left behind.
+  // Runs the launcher with the slow tar and sends SIGTERM (to it, or to its
+  // whole process group) once tar is running. Returns how it ended.
+  function interruptDuringExtract(dir, { group }) {
+    const marker = join(dir, "tar-started");
+    return new Promise(resolve => {
+      const child = spawn(process.execPath, [join(dir, "bin/wick"), "sleep"], {
+        detached: group,
+        env: { ...process.env, HOME: join(dir, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/redirect`,
+               PATH: `${stubDir}:${process.env.PATH}`, REAL_TAR: realTar, TAR_MARKER: marker },
+      });
+      let out = "", err = "", sentDuringTar = false;
+      const poll = setInterval(() => {
+        if (!existsSync(marker)) return;
+        clearInterval(poll);
+        sentDuringTar = true;
+        try {
+          if (group) process.kill(-child.pid, "SIGTERM");
+          else child.kill("SIGTERM");
+        } catch { /* already gone */ }
+      }, 50);
+      child.stdout.on("data", d => (out += d));
+      child.stderr.on("data", d => (err += d));
+      child.on("exit", (code, signal) => {
+        clearInterval(poll);
+        if (group) try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ }
+        resolve({ code, signal, out, err, sentDuringTar });
+      });
+    });
+  }
+  const tempsIn = dir => {
+    const p = join(dir, "dist", VERSION);
+    return existsSync(p) ? readdirSync(p).filter(n => n.startsWith(".tmp-")) : [];
+  };
+
+  // SIGTERM to the launcher alone during the extract: tar finishes, the
+  // queued signal is delivered just after the server starts and is
+  // forwarded to it, and the launcher dies by it. Not lost.
+  const ext = freshPackage();
+  const a = await interruptDuringExtract(ext, { group: false });
+  assert.ok(a.sentDuringTar, "signal should be sent while tar runs");
+  assert.ok(a.signal === "SIGTERM" || a.code === 143, JSON.stringify(a));
+  assert.deepEqual(tempsIn(ext), []);
+
+  // SIGTERM to the whole process group (Ctrl-C): tar dies too, and the
+  // failed extract is reported as the interrupt, with nothing installed.
   const grp = freshPackage();
-  const grpParent = join(grp, "dist", VERSION);
-  const grpKilled = await new Promise(resolve => {
-    const child = spawn(process.execPath, [join(grp, "bin/wick"), "sleep"], {
-      detached: true,
-      env: { ...process.env, HOME: join(grp, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/redirect`,
-             PATH: `${stubDir}:${process.env.PATH}` },
-    });
-    let err = "", scheduled = false;
-    child.stderr.on("data", d => {
-      err += d;
-      if (!scheduled && /downloading/.test(err)) {
-        scheduled = true;
-        setTimeout(() => process.kill(-child.pid, "SIGTERM"), 700);
-      }
-    });
-    child.on("exit", (code, signal) => resolve({ code, signal, err }));
-  });
-  assert.ok(grpKilled.signal === "SIGTERM" || grpKilled.code === 143, JSON.stringify(grpKilled));
-  assert.doesNotMatch(grpKilled.err, /Command failed/);
-  assert.ok(!existsSync(join(grpParent, PLATFORM)), "an interrupted extract must not install");
-  assert.deepEqual(existsSync(grpParent) ? readdirSync(grpParent).filter(n => n.startsWith(".tmp-")) : [], []);
+  const b = await interruptDuringExtract(grp, { group: true });
+  assert.ok(b.sentDuringTar, "signal should be sent while tar runs");
+  assert.ok(b.signal === "SIGTERM" || b.code === 143, JSON.stringify(b));
+  assert.doesNotMatch(b.err, /Command failed/);
+  assert.ok(!existsSync(join(grp, "dist", VERSION, PLATFORM)), "an interrupted extract must not install");
+  assert.deepEqual(tempsIn(grp), []);
 
   // A checksum mismatch installs nothing and runs nothing.
   const bad = freshPackage({ checksum: "0".repeat(64) });
