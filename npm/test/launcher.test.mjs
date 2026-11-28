@@ -30,6 +30,7 @@ echo "fake-wick $*"
 echo "launcher=$WICK_LAUNCHER" >&2
 echo "node=$WICK_LAUNCHER_NODE" >&2
 [ "$1" = "exit" ] && exit "$2"
+[ "$1" = "sleep" ] && exec sleep 5
 exit 0
 `);
 chmodSync(join(src, "wick"), 0o755);
@@ -161,12 +162,13 @@ try {
   // never starts or receives the forwarded signal; no temp dir is left.
   const stubDir = join(work, "slowtar");
   mkdirSync(stubDir, { recursive: true });
-  writeFileSync(join(stubDir, "tar"), `#!/bin/sh\nsleep 2\nexec /usr/bin/tar "$@"\n`);
+  const realTar = execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim();
+  writeFileSync(join(stubDir, "tar"), `#!/bin/sh\nsleep 2\nexec "${realTar}" "$@"\n`);
   chmodSync(join(stubDir, "tar"), 0o755);
   const ext = freshPackage();
   const extParent = join(ext, "dist", VERSION);
   const extKilled = await new Promise(resolve => {
-    const child = spawn(process.execPath, [join(ext, "bin/wick"), "serve"], {
+    const child = spawn(process.execPath, [join(ext, "bin/wick"), "sleep"], {
       env: { ...process.env, HOME: join(ext, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/redirect`,
              PATH: `${stubDir}:${process.env.PATH}` },
     });
@@ -182,8 +184,33 @@ try {
     child.on("exit", (code, signal) => resolve({ code, signal, out, err }));
   });
   assert.ok(extKilled.signal === "SIGTERM" || extKilled.code === 143, JSON.stringify(extKilled));
-  assert.doesNotMatch(extKilled.err, /Command failed/);
   assert.deepEqual(existsSync(extParent) ? readdirSync(extParent).filter(n => n.startsWith(".tmp-")) : [], []);
+
+  // Interrupting the whole process group (Ctrl-C) kills tar too: the
+  // failed extract is reported as the interrupt, not as an install error,
+  // and nothing is installed or left behind.
+  const grp = freshPackage();
+  const grpParent = join(grp, "dist", VERSION);
+  const grpKilled = await new Promise(resolve => {
+    const child = spawn(process.execPath, [join(grp, "bin/wick"), "sleep"], {
+      detached: true,
+      env: { ...process.env, HOME: join(grp, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/redirect`,
+             PATH: `${stubDir}:${process.env.PATH}` },
+    });
+    let err = "", scheduled = false;
+    child.stderr.on("data", d => {
+      err += d;
+      if (!scheduled && /downloading/.test(err)) {
+        scheduled = true;
+        setTimeout(() => process.kill(-child.pid, "SIGTERM"), 700);
+      }
+    });
+    child.on("exit", (code, signal) => resolve({ code, signal, err }));
+  });
+  assert.ok(grpKilled.signal === "SIGTERM" || grpKilled.code === 143, JSON.stringify(grpKilled));
+  assert.doesNotMatch(grpKilled.err, /Command failed/);
+  assert.ok(!existsSync(join(grpParent, PLATFORM)), "an interrupted extract must not install");
+  assert.deepEqual(existsSync(grpParent) ? readdirSync(grpParent).filter(n => n.startsWith(".tmp-")) : [], []);
 
   // A checksum mismatch installs nothing and runs nothing.
   const bad = freshPackage({ checksum: "0".repeat(64) });

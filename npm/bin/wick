@@ -62,7 +62,8 @@ function dieBy(sig) {
 
 for (const sig of SIGNALS) {
   process.on(sig, () => {
-    if (child) return child.kill(sig);
+    // A child without a pid never started (spawn failed): treat as not running.
+    if (child && child.pid !== undefined) return child.kill(sig);
     pending = sig;
     cleanupTemp();
     dieBy(sig);
@@ -86,9 +87,14 @@ ensureBinary().then(({ bin, env }) => {
     else process.exit(code ?? 1);
   });
 }, err => {
-  // An interrupt during a synchronous install step (tar, say) can make the
-  // step fail before its signal is delivered: give it a moment, so it is
-  // reported as the interrupt it was rather than as an install error.
+  // An install step killed by a signal (tar, when the whole process group
+  // was interrupted) means we were interrupted too.
+  if (err && err.signal) {
+    cleanupTemp();
+    return dieBy(err.signal);
+  }
+  // Otherwise a signal sent to us may still be queued: give it a moment, so
+  // it is reported as the interrupt it was rather than as an install error.
   setTimeout(() => {
     if (pending) return;
     process.stderr.write(`wick: ${err.message}\n`);
