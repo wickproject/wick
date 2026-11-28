@@ -104,9 +104,10 @@ fn mcp_command() -> Result<McpCommand> {
     };
     let serve = ["serve".to_string(), "--mcp".to_string()];
     if let Some(launcher) = file("WICK_LAUNCHER") {
-        if launcher.contains("/_npx/") {
+        // npx, pnpm dlx and bunx run packages from caches they clear.
+        if ["/_npx/", "/dlx-", "/dlx/", "/bunx-"].iter().any(|m| launcher.contains(m)) {
             eprintln!(
-                "warning: registering a launcher in npx's cache, which npm can clear. \
+                "warning: registering a launcher in a temporary package cache, which can be cleared. \
                  For a lasting setup, run `npm install -g wick-mcp` and then `wick setup`."
             );
         }

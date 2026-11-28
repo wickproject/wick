@@ -145,13 +145,15 @@ jobs:
           # assets: a re-run must not replace them with a fresh (non
           # byte-identical) build. Only a definite "not found" allows the
           # upload; any other npm error stops the job.
-          if out=$(npm view "wick-mcp@${TAG_NAME#v}" version 2>&1); then
+          # stdout only says whether it is published; npm writes warnings
+          # (and E404) to stderr.
+          if out=$(npm view "wick-mcp@${TAG_NAME#v}" version 2>npm-view.err); then
             if [ -n "$out" ]; then
               echo "wick-mcp@${TAG_NAME#v} is already on npm; keeping the existing release assets."
               exit 0
             fi
-          elif ! grep -q E404 <<<"$out"; then
-            echo "npm view failed: $out"
+          elif ! grep -q E404 npm-view.err; then
+            echo "npm view failed:"; cat npm-view.err
             exit 1
           fi
           if gh release view "$TAG_NAME" > /dev/null 2>&1; then
@@ -241,12 +243,18 @@ jobs:
           # Trusted publishing needs npm >= 11.5.1; pinned, since this step
           # holds the publish credential.
           npm install -g npm@12.2.3
-          if out=$(npm view "wick-mcp@${TAG_NAME#v}" version 2>&1) && [ -n "$out" ]; then
-            echo "wick-mcp@${TAG_NAME#v} is already published; skipping."
-          elif [ -z "$out" ] || grep -q E404 <<<"$out"; then
+          # stdout only says whether it is published; npm writes warnings
+          # (and E404) to stderr.
+          if out=$(npm view "wick-mcp@${TAG_NAME#v}" version 2>npm-view.err); then
+            if [ -n "$out" ]; then
+              echo "wick-mcp@${TAG_NAME#v} is already published; skipping."
+            else
+              npm publish --access public
+            fi
+          elif grep -q E404 npm-view.err; then
             npm publish --access public
           else
-            echo "npm view failed: $out"
+            echo "npm view failed:"; cat npm-view.err
             exit 1
           fi
 
@@ -272,11 +280,16 @@ jobs:
             "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
           echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
           tar xzf mcp-publisher.tar.gz mcp-publisher
-          # Re-runs: skip a version the registry already has.
-          if curl -fsSL "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.wickproject/wick" \
-            | jq -e --arg v "${TAG_NAME#v}" '[.servers[]? | (.server.version // .version)] | index($v)' > /dev/null; then
+          # Re-runs: skip a version the registry already has (200 = present,
+          # 404 = not yet; anything else stops the job).
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            "https://registry.modelcontextprotocol.io/v0/servers/io.github.wickproject%2Fwick/versions/${TAG_NAME#v}")
+          if [ "$code" = 200 ]; then
             echo "io.github.wickproject/wick ${TAG_NAME#v} is already in the MCP registry; skipping."
             exit 0
+          elif [ "$code" != 404 ]; then
+            echo "MCP registry lookup failed: HTTP $code"
+            exit 1
           fi
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish

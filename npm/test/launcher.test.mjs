@@ -89,8 +89,9 @@ try {
   assert.equal(r.out, "fake-wick serve --mcp\n");
   assert.match(r.err, /downloading Wick/);
   assert.ok(existsSync(join(pkg, "dist", VERSION, PLATFORM, "wick")));
-  // The binary learns the launcher's path as invoked (not a resolved store
-  // path) and a node to run it with, for `wick setup`.
+  // The binary learns the launcher's real path inside node_modules/wick-mcp
+  // (pnpm aside, see stableLauncher) and a node to run it with, for
+  // `wick setup`.
   assert.ok(r.err.includes(`launcher=${realpathSync(join(pkg, "bin/wick"))}`), r.err);
   assert.match(r.err, /node=\S*node/);
   if (asset.lib) assert.ok(r.err.includes(`ld=${join(pkg, "dist", VERSION, PLATFORM)}`), r.err);
@@ -108,22 +109,16 @@ try {
   assert.deepEqual(both.map(x => x.code), [0, 0], both.map(x => x.err).join("\n"));
   assert.deepEqual(both.map(x => x.out).sort(), ["fake-wick a\n", "fake-wick b\n"]);
 
-  // Temp dirs left by a killed first run are swept on a later run, even
-  // once the binary is installed; one whose process is alive is kept.
+  // Temp dirs left by a killed first run are swept once a day old, even
+  // after the binary is installed; recent ones (maybe a live download) stay.
   const parent = join(pkg, "dist", VERSION);
-  mkdirSync(join(parent, ".tmp-dead"), { recursive: true });
-  writeFileSync(join(parent, ".tmp-dead", "pid"), "999999");
-  mkdirSync(join(parent, ".tmp-live"));
-  writeFileSync(join(parent, ".tmp-live", "pid"), String(process.pid));
-  mkdirSync(join(parent, ".tmp-nopid-old"));
-  const old = new Date(Date.now() - 3600000);
-  utimesSync(join(parent, ".tmp-nopid-old"), old, old);
-  mkdirSync(join(parent, ".tmp-nopid-new"));
+  mkdirSync(join(parent, ".tmp-old"), { recursive: true });
+  const old = new Date(Date.now() - 2 * 86400000);
+  utimesSync(join(parent, ".tmp-old"), old, old);
+  mkdirSync(join(parent, ".tmp-recent"));
   await run(pkg, ["noop"]);
-  assert.ok(!existsSync(join(parent, ".tmp-dead")), "dead process's temp dir should be swept");
-  assert.ok(existsSync(join(parent, ".tmp-live")), "live process's temp dir must be kept");
-  assert.ok(!existsSync(join(parent, ".tmp-nopid-old")), "old pid-less temp dir should be swept");
-  assert.ok(existsSync(join(parent, ".tmp-nopid-new")), "new pid-less temp dir must be kept");
+  assert.ok(!existsSync(join(parent, ".tmp-old")), "day-old temp dir should be swept");
+  assert.ok(existsSync(join(parent, ".tmp-recent")), "recent temp dir must be kept");
 
   // A checksum mismatch installs nothing and runs nothing.
   const bad = freshPackage({ checksum: "0".repeat(64) });
