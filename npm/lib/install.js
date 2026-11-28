@@ -64,9 +64,12 @@ function installDir() {
   return path.join(os.homedir(), ".wick", "npm-bin", VERSION, PLATFORM);
 }
 
+// No progress for this long on the socket aborts the download.
+const STALL_MS = 30000;
+
 function download(url, dest, redirects = 0) {
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { "User-Agent": `wick-mcp/${VERSION}` } }, res => {
+    const req = https.get(url, { headers: { "User-Agent": `wick-mcp/${VERSION}` } }, res => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
         res.resume();
         if (redirects >= 5) return reject(new Error("too many redirects"));
@@ -81,8 +84,25 @@ function download(url, dest, redirects = 0) {
       out.on("finish", () => out.close(resolve));
       out.on("error", reject);
       res.on("error", reject);
-    }).on("error", reject);
+    });
+    req.on("error", reject);
+    req.setTimeout(STALL_MS, () => req.destroy(new Error(`download stalled for ${STALL_MS / 1000}s: ${url}`)));
   });
+}
+
+// Remove temp dirs left by first runs that were killed mid-download (an MCP
+// client giving up during startup, say). Only ones older than an hour, so a
+// concurrent first run's dir is left alone.
+function sweepStaleTemps(parent) {
+  let names = [];
+  try { names = fs.readdirSync(parent); } catch { return; }
+  for (const name of names) {
+    if (!name.startsWith(".tmp-")) continue;
+    const p = path.join(parent, name);
+    try {
+      if (Date.now() - fs.statSync(p).mtimeMs > 3600000) fs.rmSync(p, { recursive: true, force: true });
+    } catch { /* gone already */ }
+  }
 }
 
 function sha256(file) {
@@ -114,6 +134,7 @@ async function ensureBinary() {
   }
 
   fs.mkdirSync(path.dirname(dir), { recursive: true });
+  sweepStaleTemps(path.dirname(dir));
   const tmp = fs.mkdtempSync(path.join(path.dirname(dir), ".tmp-"));
   try {
     const tarball = path.join(tmp, asset.file);

@@ -5,10 +5,15 @@
 "use strict";
 
 const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
 const { ensureBinary } = require("../lib/install.js");
 
 ensureBinary().then(({ bin, env }) => {
-  const child = spawn(bin, process.argv.slice(2), { stdio: "inherit", env });
+  // `wick setup` registers this launcher (stable across upgrades) rather
+  // than the versioned binary it runs.
+  const launcher = fs.realpathSync(process.argv[1]);
+  const child = spawn(bin, process.argv.slice(2), { stdio: "inherit", env: { ...env, WICK_LAUNCHER: launcher } });
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(sig, () => child.kill(sig));
   }
@@ -18,8 +23,12 @@ ensureBinary().then(({ bin, env }) => {
   });
   child.on("exit", (code, signal) => {
     if (signal) {
+      // Re-raise so our parent sees the same signal. Node ignores some
+      // signals (SIGPIPE) or handles them (SIGUSR1), so fall back to the
+      // shell convention of 128 + signal number.
       process.removeAllListeners(signal);
       process.kill(process.pid, signal);
+      setImmediate(() => process.exit(128 + (os.constants.signals[signal] || 0)));
     } else {
       process.exit(code ?? 1);
     }

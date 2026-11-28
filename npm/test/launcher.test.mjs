@@ -4,11 +4,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync, chmodSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -27,6 +27,7 @@ mkdirSync(src);
 writeFileSync(join(src, "wick"), `#!/bin/sh
 echo "fake-wick $*"
 [ -n "$LD_LIBRARY_PATH" ] && echo "ld=$LD_LIBRARY_PATH" >&2
+echo "launcher=$WICK_LAUNCHER" >&2
 [ "$1" = "exit" ] && exit "$2"
 exit 0
 `);
@@ -58,7 +59,8 @@ const base = `http://127.0.0.1:${server.address().port}`;
 // server through a tiny shim: rewrite the module's https to http.
 function freshPackage({ checksum = goodSha } = {}) {
   const dir = mkdtempSync(join(work, "pkg-"));
-  cpSync(pkgDir, dir, { recursive: true, filter: s => !s.includes(`${pkgDir}/dist`) && !s.endsWith("checksums.json") && !s.includes("/test") });
+  const skip = new Set(["dist", "test", "checksums.json", "mcp-publisher"]);
+  cpSync(pkgDir, dir, { recursive: true, filter: s => !skip.has(relative(pkgDir, s).split(sep)[0]) });
   const lib = join(dir, "lib/install.js");
   writeFileSync(lib, readFileSync(lib, "utf8").replace('require("https")', 'require("http")'));
   if (checksum) writeFileSync(join(dir, "checksums.json"), JSON.stringify({ version: VERSION, sha256: { [asset.file]: checksum } }));
@@ -86,6 +88,8 @@ try {
   assert.equal(r.out, "fake-wick serve --mcp\n");
   assert.match(r.err, /downloading Wick/);
   assert.ok(existsSync(join(pkg, "dist", VERSION, PLATFORM, "wick")));
+  // The binary learns the launcher's (stable) path, for `wick setup`.
+  assert.match(r.err, new RegExp(`launcher=${realpathSync(join(pkg, "bin/wick"))}`));
   if (asset.lib) assert.match(r.err, new RegExp(`ld=${join(pkg, "dist", VERSION, PLATFORM)}`));
 
   // Later runs reuse it, and exit codes pass through.

@@ -36,5 +36,8 @@
   ],
   "engines": {
     "node": ">=18"
+  },
+  "scripts": {
+    "prepublishOnly": "node scripts/check-publish.js"
   }
 }

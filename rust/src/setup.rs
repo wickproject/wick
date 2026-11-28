@@ -83,8 +83,14 @@ pub fn install_cef() -> Result<()> {
 }
 
 pub fn setup() -> Result<()> {
-    let wick_path = std::env::current_exe()
-        .map_err(|e| anyhow::anyhow!("find wick binary: {}", e))?;
+    // When run through the npm launcher (npm/bin/wick), register the
+    // launcher, not this binary: the binary lives in a version-specific
+    // directory that npm replaces on upgrade, and on Linux it needs the
+    // launcher's LD_LIBRARY_PATH.
+    let wick_path = match std::env::var_os("WICK_LAUNCHER").map(std::path::PathBuf::from) {
+        Some(p) if p.is_file() => p,
+        _ => std::env::current_exe().map_err(|e| anyhow::anyhow!("find wick binary: {}", e))?,
+    };
     let wick_str = wick_path.to_string_lossy();
 
     // Try claude CLI first
