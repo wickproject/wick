@@ -278,6 +278,10 @@ for (const c of cases) {
   await post("printer.home.arpa..", "US");
   await post("printer.home.arpa..", "DE");
   assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host = 'printer.home.arpa'")[0].c, 1);
+  // A huge host of dots is rejected quickly (no regex backtracking).
+  const t0 = Date.now();
+  await post(".".repeat(200000) + "x", "US");
+  assert.ok(Date.now() - t0 < 1000, "normalizeHost must stay linear");
 
   const pub = (await summaryRows(env.TELEMETRY, today, 500)).map(r => r.host);
   assert.deepEqual(pub, ["busy.example.com", "a.example.com", "b.example.com", "c.example.com"]);

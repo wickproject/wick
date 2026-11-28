@@ -107,9 +107,18 @@ function isTool(t) {
  */
 const HOST_RE = /^([a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])$/;
 
-/** One spelling per host: lowercase, no trailing dot. */
+/**
+ * One spelling per host: lowercase, no trailing dots. Anything longer than
+ * a hostname can be becomes "" (which fails HOST_RE) before any further
+ * work, and the dots are stripped with a linear loop: a regex like /\.+$/
+ * backtracks quadratically on a long run of dots followed by another
+ * character, which an unauthenticated caller could use to burn CPU.
+ */
 function normalizeHost(h) {
-  return h.toLowerCase().replace(/\.+$/, "");
+  if (h.length > 260) return "";
+  let end = h.length;
+  while (end > 0 && h.charCodeAt(end - 1) === 46) end--; // "."
+  return h.slice(0, end).toLowerCase();
 }
 
 /**
