@@ -40,9 +40,18 @@ function bulkGet(keys) {
 }
 
 const q = v => (v === null || v === undefined ? "NULL" : `'${String(v).replace(/'/g, "''")}'`);
-// The worker stores hosts lowercased without trailing dots (normalizeHost in
-// src/index.js); the public summary relies on it, so legacy rows match.
-const host_ = h => (h ? String(h).toLowerCase().replace(/\.+$/, "") : h);
+// Same rules as the worker's normalizeHost and HOST_RE (src/index.js): the
+// public summary relies on stored hosts being normalized and valid, and
+// legacy KV keys took hosts unvalidated. Returns null for anything the
+// worker would reject.
+const HOST_RE = /^([a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])$/;
+const host_ = h => {
+  if (typeof h !== "string" || h.length > 260) return null;
+  let end = h.length;
+  while (end > 0 && h.charCodeAt(end - 1) === 46) end--;
+  const n = h.slice(0, end).replace(/[A-Z]/g, c => c.toLowerCase());
+  return HOST_RE.test(n) ? n : null;
+};
 const int = v => (Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : 0);
 const sql = [
   "CREATE TABLE IF NOT EXISTS backfill_runs (name TEXT PRIMARY KEY, at TEXT NOT NULL);",

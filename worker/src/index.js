@@ -197,11 +197,16 @@ function scrubText(v) {
   // word, and the endpoint is unauthenticated.
   // When cut, drop the partial last word: a fragment (the start of a key
   // or number) could pass checks the whole word would fail.
-  if (v.length > FEEDBACK_MAX_CHARS * 4) {
-    v = v.slice(0, FEEDBACK_MAX_CHARS * 4);
-    let i = v.length;
-    while (i > 0 && !/\s/.test(v[i - 1])) i--;
-    v = v.slice(0, i);
+  const limit = FEEDBACK_MAX_CHARS * 4;
+  if (v.length > limit) {
+    const cutMidWord = !/\s/.test(v[limit]);
+    v = v.slice(0, limit);
+    if (cutMidWord) {
+      let i = v.length;
+      while (i > 0 && !/\s/.test(v[i - 1])) i--;
+      // No whitespace at all (CJK prose, a pasted blob): keep a placeholder.
+      v = i > 0 ? v.slice(0, i) : "[redacted]";
+    }
   }
   const words = v.split(/\s+/).filter(Boolean).map(scrubWord).join(" ");
   return capWords(maskDigitRuns(words), FEEDBACK_MAX_CHARS) || null;

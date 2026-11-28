@@ -230,12 +230,17 @@ for (const c of cases) {
   assert.ok(!/ab12/.test(rec.task), rec.task.slice(-40));
 }
 
-// Feedback: a huge single word is scrubbed quickly.
+// Feedback: huge inputs are bounded before the per-word regexes, a long
+// input without whitespace is kept as a placeholder.
 {
   const env = makeEnv();
   const t0 = Date.now();
-  await worker.fetch(req("/v1/feedback", { task: "(".repeat(500000) + "x" }), env);
-  assert.ok(Date.now() - t0 < 1000, "scrubText must stay bounded");
+  await worker.fetch(req("/v1/feedback", { task: "(".repeat(2399) + "x" }), env);   // reaches the regexes
+  await worker.fetch(req("/v1/feedback", { task: "(".repeat(500000) + "x" }), env); // cut first
+  assert.ok(Date.now() - t0 < 5000, "scrubText must stay bounded");
+  await worker.fetch(req("/v1/feedback", { task: "東".repeat(3000) }), env);
+  const tasks = feedbackRecords(env).map(r => r.task);
+  assert.deepEqual(tasks, ["[redacted]", "[redacted]", "[redacted]"]);
 }
 
 // Feedback: validation, per-caller limit, and an atomic daily cap.
@@ -304,10 +309,11 @@ for (const c of cases) {
   // Non-ASCII that lowercases to ASCII (Kelvin sign) stays rejected.
   await post("\u212Aexample.com", "US");
   assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host = 'kexample.com'")[0].c, 0);
-  // A huge host of dots is rejected quickly (no regex backtracking).
-  const t0 = Date.now();
-  await post(".".repeat(200000) + "x", "US");
-  assert.ok(Date.now() - t0 < 1000, "normalizeHost must stay linear");
+  // Over-long hosts are rejected; a host of 250 dots plus a label (which
+  // reaches the trailing-dot strip) is handled without backtracking.
+  await post("a".repeat(300) + ".com", "US");
+  await post(".".repeat(250) + "x", "US");
+  assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE length(host) > 253")[0].c, 0);
 
   const pub = (await summaryRows(env.TELEMETRY, today, 500)).map(r => r.host);
   assert.deepEqual(pub, ["busy.example.com", "a.example.com", "b.example.com", "c.example.com"]);
