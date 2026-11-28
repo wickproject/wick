@@ -91,8 +91,14 @@ function download(url, dest, redirects = 0) {
 }
 
 // Remove temp dirs left by first runs that were killed mid-download (an MCP
-// client giving up during startup, say). Only ones older than an hour, so a
-// concurrent first run's dir is left alone.
+// client giving up during startup, say). A dir counts as stale when nothing
+// in it has changed for STALL_MS * 4, longer than a live download can go
+// without progress before its own stall timeout aborts it.
+function newestMtime(p) {
+  const st = fs.statSync(p);
+  if (!st.isDirectory()) return st.mtimeMs;
+  return fs.readdirSync(p).reduce((m, n) => Math.max(m, newestMtime(path.join(p, n))), st.mtimeMs);
+}
 function sweepStaleTemps(parent) {
   let names = [];
   try { names = fs.readdirSync(parent); } catch { return; }
@@ -100,7 +106,7 @@ function sweepStaleTemps(parent) {
     if (!name.startsWith(".tmp-")) continue;
     const p = path.join(parent, name);
     try {
-      if (Date.now() - fs.statSync(p).mtimeMs > 3600000) fs.rmSync(p, { recursive: true, force: true });
+      if (Date.now() - newestMtime(p) > STALL_MS * 4) fs.rmSync(p, { recursive: true, force: true });
     } catch { /* gone already */ }
   }
 }
@@ -122,6 +128,7 @@ async function ensureBinary() {
       "See https://github.com/wickproject/wick for other install options.");
   }
   const dir = installDir();
+  sweepStaleTemps(path.dirname(dir));
   const result = () => ({
     bin: path.join(dir, "wick"),
     env: asset.lib ? { ...process.env, LD_LIBRARY_PATH: [dir, process.env.LD_LIBRARY_PATH].filter(Boolean).join(":") } : process.env,
@@ -134,7 +141,6 @@ async function ensureBinary() {
   }
 
   fs.mkdirSync(path.dirname(dir), { recursive: true });
-  sweepStaleTemps(path.dirname(dir));
   const tmp = fs.mkdtempSync(path.join(path.dirname(dir), ".tmp-"));
   try {
     const tarball = path.join(tmp, asset.file);

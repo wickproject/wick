@@ -12,6 +12,7 @@ const version = require(path.join(root, "package.json")).version;
 let sums;
 try {
   sums = JSON.parse(fs.readFileSync(path.join(root, "checksums.json"), "utf8"));
+  if (!sums || typeof sums !== "object") throw new Error("not an object");
 } catch {
   console.error("checksums.json is missing: wick-mcp is published by the release workflow (push a v* tag), not by hand.");
   process.exit(1);

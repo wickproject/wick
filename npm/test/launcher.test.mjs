@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync, chmodSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, rmSync, utimesSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -28,6 +28,7 @@ writeFileSync(join(src, "wick"), `#!/bin/sh
 echo "fake-wick $*"
 [ -n "$LD_LIBRARY_PATH" ] && echo "ld=$LD_LIBRARY_PATH" >&2
 echo "launcher=$WICK_LAUNCHER" >&2
+echo "node=$WICK_LAUNCHER_NODE" >&2
 [ "$1" = "exit" ] && exit "$2"
 exit 0
 `);
@@ -88,9 +89,11 @@ try {
   assert.equal(r.out, "fake-wick serve --mcp\n");
   assert.match(r.err, /downloading Wick/);
   assert.ok(existsSync(join(pkg, "dist", VERSION, PLATFORM, "wick")));
-  // The binary learns the launcher's (stable) path, for `wick setup`.
-  assert.match(r.err, new RegExp(`launcher=${realpathSync(join(pkg, "bin/wick"))}`));
-  if (asset.lib) assert.match(r.err, new RegExp(`ld=${join(pkg, "dist", VERSION, PLATFORM)}`));
+  // The binary learns the launcher's path as invoked (not a resolved store
+  // path) and a node to run it with, for `wick setup`.
+  assert.ok(r.err.includes(`launcher=${join(pkg, "bin/wick")}`), r.err);
+  assert.match(r.err, /node=\S*node/);
+  if (asset.lib) assert.ok(r.err.includes(`ld=${join(pkg, "dist", VERSION, PLATFORM)}`), r.err);
 
   // Later runs reuse it, and exit codes pass through.
   const before = hits;
@@ -104,6 +107,19 @@ try {
   const both = await Promise.all([run(pkg2, ["a"]), run(pkg2, ["b"])]);
   assert.deepEqual(both.map(x => x.code), [0, 0], both.map(x => x.err).join("\n"));
   assert.deepEqual(both.map(x => x.out).sort(), ["fake-wick a\n", "fake-wick b\n"]);
+
+  // Temp dirs left by a killed first run are swept on a later run, even
+  // once the binary is installed; a fresh one (a live download) is kept.
+  const parent = join(pkg, "dist", VERSION);
+  mkdirSync(join(parent, ".tmp-stale"), { recursive: true });
+  writeFileSync(join(parent, ".tmp-stale", "partial"), "x");
+  const old = new Date(Date.now() - 3600000);
+  utimesSync(join(parent, ".tmp-stale", "partial"), old, old);
+  utimesSync(join(parent, ".tmp-stale"), old, old);
+  mkdirSync(join(parent, ".tmp-live"));
+  await run(pkg, ["noop"]);
+  assert.ok(!existsSync(join(parent, ".tmp-stale")), "stale temp dir should be swept");
+  assert.ok(existsSync(join(parent, ".tmp-live")), "fresh temp dir must be kept");
 
   // A checksum mismatch installs nothing and runs nothing.
   const bad = freshPackage({ checksum: "0".repeat(64) });
