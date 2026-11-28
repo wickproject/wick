@@ -103,10 +103,23 @@ fn mcp_command() -> Result<McpCommand> {
             .map(|p| p.to_string_lossy().into_owned())
     };
     let serve = ["serve".to_string(), "--mcp".to_string()];
-    if let (Some(node), Some(launcher)) = (file("WICK_LAUNCHER_NODE"), file("WICK_LAUNCHER")) {
-        let mut args = vec![launcher];
-        args.extend(serve);
-        return Ok(McpCommand { command: node, args });
+    if let Some(launcher) = file("WICK_LAUNCHER") {
+        if launcher.contains("/_npx/") {
+            eprintln!(
+                "warning: registering a launcher in npx's cache, which npm can clear. \
+                 For a lasting setup, run `npm install -g wick-mcp` and then `wick setup`."
+            );
+        }
+        // Without a usable node path, register the launcher itself (it has a
+        // node shebang) rather than this version-specific binary.
+        return Ok(match file("WICK_LAUNCHER_NODE") {
+            Some(node) if std::path::Path::new(&node).is_absolute() => {
+                let mut args = vec![launcher];
+                args.extend(serve);
+                McpCommand { command: node, args }
+            }
+            _ => McpCommand { command: launcher, args: serve.to_vec() },
+        });
     }
     let exe = std::env::current_exe().map_err(|e| anyhow::anyhow!("find wick binary: {}", e))?;
     Ok(McpCommand { command: exe.to_string_lossy().into_owned(), args: serve.to_vec() })

@@ -10,14 +10,17 @@ const os = require("os");
 const path = require("path");
 const { ensureBinary } = require("../lib/install.js");
 
-// The node to register for MCP clients: prefer a PATH entry that resolves
-// to this node (e.g. /opt/homebrew/bin/node) over process.execPath, which is
-// often a versioned location (a Homebrew Cellar path) that upgrades remove.
+// The node to register for MCP clients: prefer an absolute link that
+// resolves to this node (a PATH entry, or a well-known location such as
+// /opt/homebrew/bin/node) over process.execPath, which is often a versioned
+// location (a Homebrew Cellar path) that upgrades remove.
 function stableNode() {
   let real;
   try { real = fs.realpathSync(process.execPath); } catch { return process.execPath; }
-  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
-    if (!dir) continue;
+  const dirs = (process.env.PATH || "").split(path.delimiter)
+    .concat(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]);
+  for (const dir of dirs) {
+    if (!path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, "node");
     try {
       if (fs.realpathSync(candidate) === real) return candidate;
@@ -26,11 +29,21 @@ function stableNode() {
   return process.execPath;
 }
 
+// The launcher path to register: the file inside node_modules/wick-mcp, which
+// npm keeps across upgrades and which can't be confused with a different
+// `wick` later installed on PATH (Homebrew's binary). Under pnpm the real
+// path is a versioned store directory, so use the stable link it was run by.
+function stableLauncher() {
+  const invoked = path.resolve(process.argv[1]);
+  let real = invoked;
+  try { real = fs.realpathSync(invoked); } catch { /* use invoked */ }
+  return real.includes(`${path.sep}.pnpm${path.sep}`) ? invoked : real;
+}
+
 ensureBinary().then(({ bin, env }) => {
-  // `wick setup` registers node plus this launcher, by the path it was
-  // invoked through (the package manager's stable link, not a versioned
-  // store path that upgrades delete), rather than the versioned binary.
-  const launcher = path.resolve(process.argv[1]);
+  // `wick setup` registers node plus this launcher (see stableLauncher),
+  // rather than the versioned binary.
+  const launcher = stableLauncher();
   const child = spawn(bin, process.argv.slice(2), {
     stdio: "inherit",
     env: { ...env, WICK_LAUNCHER: launcher, WICK_LAUNCHER_NODE: stableNode() },

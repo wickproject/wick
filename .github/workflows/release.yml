@@ -241,10 +241,13 @@ jobs:
           # Trusted publishing needs npm >= 11.5.1; pinned, since this step
           # holds the publish credential.
           npm install -g npm@12.2.3
-          if npm view "wick-mcp@${TAG_NAME#v}" version > /dev/null 2>&1; then
+          if out=$(npm view "wick-mcp@${TAG_NAME#v}" version 2>&1) && [ -n "$out" ]; then
             echo "wick-mcp@${TAG_NAME#v} is already published; skipping."
-          else
+          elif [ -z "$out" ] || grep -q E404 <<<"$out"; then
             npm publish --access public
+          else
+            echo "npm view failed: $out"
+            exit 1
           fi
 
       - name: Publish to the MCP registry
@@ -269,5 +272,11 @@ jobs:
             "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
           echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
           tar xzf mcp-publisher.tar.gz mcp-publisher
+          # Re-runs: skip a version the registry already has.
+          if curl -fsSL "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.wickproject/wick" \
+            | jq -e --arg v "${TAG_NAME#v}" '[.servers[]? | (.server.version // .version)] | index($v)' > /dev/null; then
+            echo "io.github.wickproject/wick ${TAG_NAME#v} is already in the MCP registry; skipping."
+            exit 0
+          fi
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish

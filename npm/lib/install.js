@@ -64,16 +64,23 @@ function installDir() {
   return path.join(os.homedir(), ".wick", "npm-bin", VERSION, PLATFORM);
 }
 
-// No progress for this long on the socket aborts the download.
+// No progress for this long on the socket aborts the download, and no
+// download may take longer than DEADLINE_MS overall.
 const STALL_MS = 30000;
+const DEADLINE_MS = 600000;
 
-function download(url, dest, redirects = 0) {
+function download(url, dest, redirects = 0, deadline = Date.now() + DEADLINE_MS) {
   return new Promise((resolve, reject) => {
+    if (Date.now() > deadline) return reject(new Error(`download took longer than ${DEADLINE_MS / 60000} minutes`));
+    const overall = setTimeout(() => req.destroy(new Error(`download took longer than ${DEADLINE_MS / 60000} minutes`)), deadline - Date.now());
+    const done = f => (...a) => { clearTimeout(overall); f(...a); };
+    resolve = done(resolve);
+    reject = done(reject);
     const req = https.get(url, { headers: { "User-Agent": `wick-mcp/${VERSION}` } }, res => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
         res.resume();
         if (redirects >= 5) return reject(new Error("too many redirects"));
-        return download(new URL(res.headers.location, url).toString(), dest, redirects + 1).then(resolve, reject);
+        return download(new URL(res.headers.location, url).toString(), dest, redirects + 1, deadline).then(resolve, reject);
       }
       if (res.statusCode !== 200) {
         res.resume();
@@ -91,13 +98,16 @@ function download(url, dest, redirects = 0) {
 }
 
 // Remove temp dirs left by first runs that were killed mid-download (an MCP
-// client giving up during startup, say). A dir counts as stale when nothing
-// in it has changed for STALL_MS * 4, longer than a live download can go
-// without progress before its own stall timeout aborts it.
-function newestMtime(p) {
-  const st = fs.statSync(p);
-  if (!st.isDirectory()) return st.mtimeMs;
-  return fs.readdirSync(p).reduce((m, n) => Math.max(m, newestMtime(path.join(p, n))), st.mtimeMs);
+// client giving up during startup, say). Each run records its pid in its
+// temp dir; a dir is stale once that process is gone. A dir with no pid
+// file (killed before writing it) is stale after DEADLINE_MS.
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
 }
 function sweepStaleTemps(parent) {
   let names = [];
@@ -106,7 +116,13 @@ function sweepStaleTemps(parent) {
     if (!name.startsWith(".tmp-")) continue;
     const p = path.join(parent, name);
     try {
-      if (Date.now() - newestMtime(p) > STALL_MS * 4) fs.rmSync(p, { recursive: true, force: true });
+      let stale;
+      try {
+        stale = !alive(Number(fs.readFileSync(path.join(p, "pid"), "utf8")));
+      } catch {
+        stale = Date.now() - fs.lstatSync(p).mtimeMs > DEADLINE_MS;
+      }
+      if (stale) fs.rmSync(p, { recursive: true, force: true });
     } catch { /* gone already */ }
   }
 }
@@ -142,6 +158,7 @@ async function ensureBinary() {
 
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   const tmp = fs.mkdtempSync(path.join(path.dirname(dir), ".tmp-"));
+  fs.writeFileSync(path.join(tmp, "pid"), String(process.pid));
   try {
     const tarball = path.join(tmp, asset.file);
     log(`downloading Wick ${VERSION} for ${PLATFORM} (first run only)...`);
