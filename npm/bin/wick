@@ -1,5 +1,30 @@
-#!/bin/sh
-# Stub that gets replaced by the real binary during postinstall.
-# If you see this, run: npm run postinstall
-echo "Error: wick binary not installed. Run: npm run postinstall" >&2
-exit 1
+#!/usr/bin/env node
+// Launcher for the Wick binary. Installs it on first run (see lib/install.js)
+// so the package works even when npm skips install scripts (npm 12+), then
+// runs it with this process's arguments, stdio, exit code and signals.
+"use strict";
+
+const { spawn } = require("child_process");
+const { ensureBinary } = require("../lib/install.js");
+
+ensureBinary().then(({ bin, env }) => {
+  const child = spawn(bin, process.argv.slice(2), { stdio: "inherit", env });
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(sig, () => child.kill(sig));
+  }
+  child.on("error", err => {
+    process.stderr.write(`wick: failed to start ${bin}: ${err.message}\n`);
+    process.exit(1);
+  });
+  child.on("exit", (code, signal) => {
+    if (signal) {
+      process.removeAllListeners(signal);
+      process.kill(process.pid, signal);
+    } else {
+      process.exit(code ?? 1);
+    }
+  });
+}, err => {
+  process.stderr.write(`wick: ${err.message}\n`);
+  process.exit(1);
+});

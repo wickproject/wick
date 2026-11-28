@@ -160,3 +160,73 @@ jobs:
               --title "$TAG_NAME" \
               --generate-notes
           fi
+
+  # Publishes wick-mcp to npm through trusted publishing (OIDC: no stored
+  # token; npm verifies this workflow on wickproject/wick) and the matching
+  # server.json to the MCP registry. Runs after the GitHub release exists,
+  # because the npm launcher downloads its binary from the release assets
+  # and checks it against the checksums.json written here.
+  publish:
+    needs: [release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.21
+      MCP_PUBLISHER_SHA256: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Check versions match the tag
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          V="${TAG_NAME#v}"
+          fail=0
+          [ "$(node -p "require('./npm/package.json').version")" = "$V" ] || { echo "npm/package.json is not $V"; fail=1; }
+          grep -q "^version = \"$V\"$" rust/Cargo.toml || { echo "rust/Cargo.toml is not $V"; fail=1; }
+          [ "$(jq -r .version server.json)" = "$V" ] || { echo "server.json version is not $V"; fail=1; }
+          [ "$(jq -r '.packages[0].version' server.json)" = "$V" ] || { echo "server.json package version is not $V"; fail=1; }
+          exit $fail
+
+      - name: Write checksums.json from the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG_NAME" -R "$GITHUB_REPOSITORY" \
+            -p wick-darwin-arm64.tar.gz -p wick-linux-amd64.tar.gz -D assets
+          node -e '
+            const fs = require("fs"), crypto = require("crypto"), path = require("path");
+            const sha256 = {};
+            for (const f of fs.readdirSync("assets")) {
+              sha256[f] = crypto.createHash("sha256").update(fs.readFileSync(path.join("assets", f))).digest("hex");
+            }
+            const version = require("./npm/package.json").version;
+            fs.writeFileSync("npm/checksums.json", JSON.stringify({ version, sha256 }, null, 2) + "\n");
+            console.log(sha256);
+          '
+
+      - name: Test the npm launcher
+        run: node npm/test/launcher.test.mjs
+
+      - name: Publish to npm (trusted publishing)
+        working-directory: npm
+        run: |
+          npm install -g npm@latest
+          npm publish --access public
+
+      - name: Publish to the MCP registry
+        run: |
+          curl -fsSL -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
