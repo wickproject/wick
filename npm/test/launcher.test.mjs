@@ -205,6 +205,7 @@ try {
   const ext = freshPackage();
   const a = await interruptDuringExtract(ext, { group: false });
   assert.ok(a.sentDuringTar, "signal should be sent while tar runs");
+  assert.ok(existsSync(join(ext, "dist", VERSION, PLATFORM, "wick")), "tar should finish and install");
   assert.ok(a.signal === "SIGTERM" || a.code === 143, JSON.stringify(a));
   assert.deepEqual(tempsIn(ext), []);
 

@@ -96,5 +96,5 @@ ensureBinary().then(({ bin, env }) => {
     if (pending) return;
     process.stderr.write(`wick: ${err.message}\n`);
     process.exit(1);
-  }, 100);
+  }, 500);
 });
