@@ -239,8 +239,10 @@ for (const c of cases) {
   await worker.fetch(req("/v1/feedback", { task: "(".repeat(500000) + "x" }), env); // cut first
   assert.ok(Date.now() - t0 < 5000, "scrubText must stay bounded");
   await worker.fetch(req("/v1/feedback", { task: "東".repeat(3000) }), env);
+  await worker.fetch(req("/v1/feedback", { task: "  " + "東".repeat(3000) }), env);
+  await worker.fetch(req("/v1/feedback", { task: "hi " + "k".repeat(4000) }), env);
   const tasks = feedbackRecords(env).map(r => r.task);
-  assert.deepEqual(tasks, ["[redacted]", "[redacted]", "[redacted]"]);
+  assert.deepEqual(tasks, ["[redacted]", "[redacted]", "[redacted]", "[redacted]", "hi [redacted]"]);
 }
 
 // Feedback: validation, per-caller limit, and an atomic daily cap.
@@ -309,11 +311,12 @@ for (const c of cases) {
   // Non-ASCII that lowercases to ASCII (Kelvin sign) stays rejected.
   await post("\u212Aexample.com", "US");
   assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host = 'kexample.com'")[0].c, 0);
-  // Over-long hosts are rejected; a host of 250 dots plus a label (which
-  // reaches the trailing-dot strip) is handled without backtracking.
+  // Over-long hosts are rejected; a label followed by 250 trailing dots goes
+  // through the dot strip and is stored as just the label.
   await post("a".repeat(300) + ".com", "US");
-  await post(".".repeat(250) + "x", "US");
+  await post("x" + ".".repeat(250), "US");
   assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE length(host) > 253")[0].c, 0);
+  assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host = 'x'")[0].c, 1);
 
   const pub = (await summaryRows(env.TELEMETRY, today, 500)).map(r => r.host);
   assert.deepEqual(pub, ["busy.example.com", "a.example.com", "b.example.com", "c.example.com"]);

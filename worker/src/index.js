@@ -202,10 +202,12 @@ function scrubText(v) {
     const cutMidWord = !/\s/.test(v[limit]);
     v = v.slice(0, limit);
     if (cutMidWord) {
+      // Replace the cut word's fragment with a placeholder: the result is
+      // never empty (unspaced CJK prose, a pasted blob) and shows that
+      // something was removed.
       let i = v.length;
       while (i > 0 && !/\s/.test(v[i - 1])) i--;
-      // No whitespace at all (CJK prose, a pasted blob): keep a placeholder.
-      v = i > 0 ? v.slice(0, i) : "[redacted]";
+      v = v.slice(0, i) + "[redacted]";
     }
   }
   const words = v.split(/\s+/).filter(Boolean).map(scrubWord).join(" ");
