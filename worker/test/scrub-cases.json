@@ -437,5 +437,30 @@
    "blocked ([url:a.com])."
   ],
   "absent": []
+ },
+ {
+  "in": "see [url:a.com]!!! now",
+  "contains": [
+   "see [url:a.com]!!! now"
+  ],
+  "absent": []
+ },
+ {
+  "in": "see [url:a.com]!!!! now",
+  "contains": [
+   "see [redacted] now"
+  ],
+  "absent": [
+   "[url:a.com]"
+  ]
+ },
+ {
+  "in": "see (([url:a.com]) now",
+  "contains": [
+   "see [redacted] now"
+  ],
+  "absent": [
+   "[url:a.com]"
+  ]
  }
 ]

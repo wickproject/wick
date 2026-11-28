@@ -142,8 +142,8 @@ function callerCountry(request) {
  * word is replaced whole with `[url:host]`, `[email]` or `[redacted]`; then
  * runs of 7+ digits become `[number]`; length is capped. Scrubbing twice
  * gives the same result, so output of a client with the same rules passes
- * through unchanged. (Clients before 0.13.1 could emit `[url:host]` for
- * hosts over 253 chars; those become `[redacted]` here.)
+ * through unchanged. (Older clients, without the 253-char domain limit,
+ * could emit `[url:host]` for longer hosts; those become `[redacted]` here.)
  */
 const FEEDBACK_MAX_CHARS = 600;
 const MAX_PLAIN_WORD = 40;
