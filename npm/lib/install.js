@@ -64,37 +64,57 @@ function installDir() {
   return path.join(os.homedir(), ".wick", "npm-bin", VERSION, PLATFORM);
 }
 
-// No progress for this long on the socket aborts the download. Slow but
-// steady downloads are allowed to finish.
+// No progress for this long on the socket aborts the download, and no
+// download (redirects included) may run past DEADLINE_MS: a link that
+// trickles a few bytes every few seconds would otherwise never finish or
+// fail. Generous, so slow but working links still complete.
 const STALL_MS = 30000;
+const DEADLINE_MS = 30 * 60000;
 
-function download(url, dest, redirects = 0) {
+function download(url, dest) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { "User-Agent": `wick-mcp/${VERSION}` } }, res => {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-        res.resume();
-        if (redirects >= 5) return reject(new Error("too many redirects"));
-        return download(new URL(res.headers.location, url).toString(), dest, redirects + 1).then(resolve, reject);
+    let req;
+    let out;
+    const timer = setTimeout(() => fail(new Error(`download took longer than ${DEADLINE_MS / 60000} minutes`)), DEADLINE_MS);
+    function fail(err) {
+      clearTimeout(timer);
+      if (req) req.destroy();
+      if (out) out.destroy();
+      reject(err);
+    }
+    function get(u, redirects) {
+      try {
+        req = https.get(u, { headers: { "User-Agent": `wick-mcp/${VERSION}` } }, res => {
+          if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+            res.resume();
+            if (redirects >= 5) return fail(new Error("too many redirects"));
+            return get(new URL(res.headers.location, u).toString(), redirects + 1);
+          }
+          if (res.statusCode !== 200) {
+            res.resume();
+            return fail(new Error(`HTTP ${res.statusCode} for ${u}`));
+          }
+          out = fs.createWriteStream(dest);
+          res.pipe(out);
+          out.on("finish", () => out.close(() => { clearTimeout(timer); resolve(); }));
+          out.on("error", fail);
+          res.on("error", fail);
+        });
+      } catch (e) {
+        return fail(e);
       }
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error(`HTTP ${res.statusCode} for ${url}`));
-      }
-      const out = fs.createWriteStream(dest);
-      res.pipe(out);
-      out.on("finish", () => out.close(resolve));
-      out.on("error", reject);
-      res.on("error", reject);
-    });
-    req.on("error", reject);
-    req.setTimeout(STALL_MS, () => req.destroy(new Error(`download stalled for ${STALL_MS / 1000}s: ${url}`)));
+      req.on("error", fail);
+      req.setTimeout(STALL_MS, () => fail(new Error(`download stalled for ${STALL_MS / 1000}s: ${u}`)));
+    }
+    get(url, 0);
   });
 }
 
-// Remove temp dirs left by first runs that were killed mid-download (an MCP
-// client giving up during startup, say). Only ones untouched for a day: a
-// live download can't be that old, since the stall timeout ends any
-// download that stops making progress.
+// Remove temp dirs left by first runs that died mid-download without
+// cleaning up (SIGKILL, a crash). Only ones untouched for a day: no live
+// download can be that old, since DEADLINE_MS ends every download long
+// before. Runs killed by an ordinary signal clean up after themselves
+// (see ensureBinary).
 const STALE_TEMP_MS = 86400000;
 function sweepStaleTemps(parent) {
   let names = [];
@@ -139,6 +159,14 @@ async function ensureBinary() {
 
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   const tmp = fs.mkdtempSync(path.join(path.dirname(dir), ".tmp-"));
+  // An MCP client that gives up during startup kills us mid-download:
+  // remove the partial download before exiting.
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  const onSignal = sig => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    process.exit(128 + (os.constants.signals[sig] || 0));
+  };
+  for (const sig of signals) process.once(sig, onSignal);
   try {
     const tarball = path.join(tmp, asset.file);
     log(`downloading Wick ${VERSION} for ${PLATFORM} (first run only)...`);
@@ -161,6 +189,7 @@ async function ensureBinary() {
     }
     log("installed.");
   } finally {
+    for (const sig of signals) process.removeListener(sig, onSignal);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   return result();

@@ -108,7 +108,8 @@ fn mcp_command() -> Result<McpCommand> {
         if ["/_npx/", "/dlx-", "/dlx/", "/bunx-"].iter().any(|m| launcher.contains(m)) {
             eprintln!(
                 "warning: registering a launcher in a temporary package cache, which can be cleared. \
-                 For a lasting setup, run `npm install -g wick-mcp` and then `wick setup`."
+                 For a lasting setup, install wick-mcp globally with your package manager \
+                 (npm install -g, pnpm add -g or bun add -g) and then run `wick setup`."
             );
         }
         // Without a usable node path, register the launcher itself (it has a

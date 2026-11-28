@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync, chmodSync, rmSync, utimesSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, existsSync, chmodSync, rmSync, utimesSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -44,6 +44,13 @@ const server = createServer((req, res) => {
   if (req.url === `/redirect/${asset.file}`) {
     res.writeHead(302, { Location: `/assets/${asset.file}` });
     return res.end();
+  }
+  if (req.url === `/slow/${asset.file}`) {
+    // Sends headers and a first chunk, then hangs (until the test kills
+    // the launcher).
+    res.writeHead(200);
+    res.write(good.subarray(0, 10));
+    return;
   }
   if (req.url === `/assets/${asset.file}`) {
     hits++;
@@ -119,6 +126,24 @@ try {
   await run(pkg, ["noop"]);
   assert.ok(!existsSync(join(parent, ".tmp-old")), "day-old temp dir should be swept");
   assert.ok(existsSync(join(parent, ".tmp-recent")), "recent temp dir must be kept");
+
+  // Killed mid-download (an MCP client giving up at startup): the partial
+  // download is removed.
+  const slow = freshPackage();
+  const killed = await new Promise(resolve => {
+    const child = spawn(process.execPath, [join(slow, "bin/wick"), "x"], {
+      env: { ...process.env, HOME: join(slow, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/slow` },
+    });
+    let err = "";
+    child.stderr.on("data", d => {
+      err += d;
+      if (/downloading/.test(err)) setTimeout(() => child.kill("SIGTERM"), 200);
+    });
+    child.on("exit", (code, signal) => resolve({ code, signal }));
+  });
+  assert.equal(killed.code, 143, JSON.stringify(killed));
+  const slowParent = join(slow, "dist", VERSION);
+  assert.deepEqual(existsSync(slowParent) ? readdirSync(slowParent).filter(n => n.startsWith(".tmp-")) : [], []);
 
   // A checksum mismatch installs nothing and runs nothing.
   const bad = freshPackage({ checksum: "0".repeat(64) });
