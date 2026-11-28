@@ -218,9 +218,13 @@ for (const c of cases) {
 // Feedback: input cut for length never leaves a fragment of the cut word.
 {
   const env = makeEnv();
-  const filler = Array(600).fill("https://e.com/x").join(" "); // 600 short [url:e.com] tags
-  const tail = " " + "ab12".repeat(10);                        // a 40-char key straddling the cut
-  const task = filler.slice(0, 2400 - 6) + tail;
+  // Long URLs scrub to short [url:e.com] tags, so output stays under the
+  // 600-char cap and a fragment of the cut word would reach it.
+  const url = "https://e.com/" + "p".repeat(100);
+  let filler = "";
+  while (filler.length + url.length + 1 < 2400 - 6) filler += url + " ";
+  filler = filler.padEnd(2400 - 6, "z");
+  const task = filler + " " + "ab12".repeat(10);              // a 40-char key straddling the cut
   await worker.fetch(req("/v1/feedback", { task }), env);
   const [rec] = feedbackRecords(env);
   assert.ok(!/ab12/.test(rec.task), rec.task.slice(-40));
