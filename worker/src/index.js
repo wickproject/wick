@@ -141,7 +141,9 @@ function callerCountry(request) {
  * only if it is a scrub placeholder or looks like plain language; any other
  * word is replaced whole with `[url:host]`, `[email]` or `[redacted]`; then
  * runs of 7+ digits become `[number]`; length is capped. Scrubbing twice
- * gives the same result, so client output passes through unchanged.
+ * gives the same result, so output of a client with the same rules passes
+ * through unchanged. (Clients before 0.13.1 could emit `[url:host]` for
+ * hosts over 253 chars; those become `[redacted]` here.)
  */
 const FEEDBACK_MAX_CHARS = 600;
 const MAX_PLAIN_WORD = 40;
@@ -157,7 +159,12 @@ function isDomain(h) {
   return h.length <= 253 && h.includes(".") && /^[A-Za-z0-9.-]+$/.test(h) && /\.[A-Za-z]{2,}$/.test(h);
 }
 function isPlaceholder(word) {
-  const w = word.replace(/^\(+/, "").replace(/[.,;:!?)]+$/, "");
+  // At most one "(" before and three punctuation marks after (mirrors
+  // is_placeholder in rust/src/analytics.rs), so no kept placeholder word
+  // can approach the output cap.
+  const opened = word.startsWith("(") ? word.slice(1) : word;
+  const w = opened.replace(/[.,;:!?)]{1,3}$/, "");
+  if (/[.,;:!?)]$/.test(w)) return false;
   if (["[number]", "[email]", "[redacted]", "[url]"].includes(w)) return true;
   const m = w.match(/^\[url:(.+)\]$/);
   return !!m && isDomain(m[1]);
@@ -220,14 +227,13 @@ function scrubText(v) {
 function capWords(text, max) {
   const out = [];
   let len = 0;
-  for (const word of text.split(" ")) {
+  for (const raw of text.split(" ")) {
+    // A word that alone exceeds the cap (defense in depth: scrubWord
+    // shouldn't produce one) becomes a placeholder instead of ending the
+    // output. Mirrors cap_words in rust/src/analytics.rs.
+    const word = Array.from(raw).length > max ? "[redacted]" : raw;
     const add = Array.from(word).length + (out.length ? 1 : 0);
-    if (len + add > max) {
-      // A first word that alone exceeds the cap becomes a placeholder, so
-      // the result is never empty. Mirrors cap_words in rust/src/analytics.rs.
-      if (!out.length) out.push("[redacted]");
-      break;
-    }
+    if (len + add > max) break;
     out.push(word);
     len += add;
   }

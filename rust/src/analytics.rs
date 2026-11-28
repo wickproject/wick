@@ -302,13 +302,12 @@ fn cap_words(text: &str, max: usize) -> String {
     let mut out = String::new();
     let mut len = 0;
     for word in text.split(' ') {
+        // A word that alone exceeds the cap (defense in depth: scrub_word
+        // shouldn't produce one) becomes a placeholder instead of ending
+        // the output.
+        let word = if word.chars().count() > max { "[redacted]" } else { word };
         let add = word.chars().count() + usize::from(len > 0);
         if len + add > max {
-            // A first word that alone exceeds the cap becomes a placeholder,
-            // so the result is never empty.
-            if len == 0 {
-                out.push_str("[redacted]");
-            }
             break;
         }
         if len > 0 {
@@ -374,8 +373,14 @@ fn is_domain(host: &str) -> bool {
 /// `[url]`, `[url:host]`), optionally wrapped in `(` and trailing
 /// punctuation, so a second pass leaves it alone.
 fn is_placeholder(word: &str) -> bool {
-    let w = word.trim_start_matches('(');
-    let w = w.trim_end_matches(|c: char| ".,;:!?)".contains(c));
+    // At most one "(" before and three punctuation marks after, so no word
+    // kept as a placeholder can approach the output cap.
+    let w = word.strip_prefix('(').unwrap_or(word);
+    let trimmed = w.trim_end_matches(|c: char| ".,;:!?)".contains(c));
+    if w.len() - trimmed.len() > 3 {
+        return false;
+    }
+    let w = trimmed;
     if matches!(w, "[number]" | "[email]" | "[redacted]" | "[url]") {
         return true;
     }
@@ -601,8 +606,8 @@ mod tests {
     }
 
     #[test]
-    fn cap_words_never_returns_empty() {
-        assert_eq!(cap_words(&"z".repeat(700), 600), "[redacted]");
+    fn cap_words_replaces_overlong_words_and_continues() {
+        assert_eq!(cap_words(&format!("{} after", "z".repeat(700)), 600), "[redacted] after");
         assert_eq!(cap_words("ok", 600), "ok");
     }
 
