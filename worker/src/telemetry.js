@@ -137,12 +137,24 @@ export async function summaryRows(db, since, limit) {
   // so they read the same data. The second reads dimensions for just those
   // rows through event_dims_host, so a cache miss reads O(limit) host
   // histories rather than the whole week.
-  // Only DNS names are public: hosts with a dot that aren't IP literals.
-  // That leaves out IPv4/IPv6 addresses (an address can point at one
-  // user's network, and an EUI-64 IPv6 address embeds a MAC), the client's
-  // "unknown" placeholder and single-label names like localhost.
-  const publicHost = `instr(host, '.') > 0 AND host NOT LIKE '[%'
-                      AND host GLOB '*[^0-9.]*'`;
+  // Only public DNS names are published. Left out, though still stored:
+  // IP literals and names that spell out an address (192.168.1.20.nip.io,
+  // c-73-12-34-56.hsd1.ca.comcast.net), since an address can point at one
+  // user's network and an EUI-64 IPv6 address embeds a MAC; single-label
+  // names (localhost, the client's "unknown" placeholder, trailing dot
+  // included); and private or reserved suffixes that name a user's own
+  // machines. The embedded-address check is loose on purpose: hiding a few
+  // ordinary hosts is the safe way to be wrong.
+  const name = "lower(rtrim(host, '.'))";
+  const privateSuffixes = ["local", "localhost", "internal", "lan", "home.arpa", "ts.net",
+    "test", "invalid", "example", "intranet", "corp", "home"];
+  const publicHost = [
+    `instr(${name}, '.') > 0`,
+    "host NOT LIKE '[%'",
+    `${name} GLOB '*[^0-9.]*'`,
+    `${name} NOT GLOB '*[0-9][.-][0-9]*[.-][0-9]*[.-][0-9]*'`,
+    ...privateSuffixes.map(s => `${name} NOT LIKE '%.${s}' AND ${name} <> '${s}'`),
+  ].join(" AND ");
   const top = `SELECT host, strategy FROM events WHERE date >= ?1 AND ${publicHost}
                GROUP BY host, strategy ORDER BY sum(fetches) DESC, host, strategy LIMIT ?2`;
   const [{ results: rows }, { results: dims }] = await db.batch([

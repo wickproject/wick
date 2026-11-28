@@ -240,22 +240,31 @@ for (const c of cases) {
 // Summary: at a tie on the cutoff, rows and their dimensions agree.
 {
   const env = makeEnv();
-  for (const h of ["c.example", "a.example", "b.example"]) {
+  for (const h of ["c.example.com", "a.example.com", "b.example.com"]) {
     await worker.fetch(req("/v1/events", { host: h, strategy: "cronet", ok: true, status: 200, tool: "wick_fetch" }, "US"), env);
   }
   const rows = await summaryRows(env.TELEMETRY, today, 2);
-  assert.deepEqual(rows.map(r => r.host), ["a.example", "b.example"]);
+  assert.deepEqual(rows.map(r => r.host), ["a.example.com", "b.example.com"]);
   assert.ok(rows.every(r => r.status_dist["200"] === 1 && r.tool_dist.wick_fetch === 1), JSON.stringify(rows));
 
-  // IP literals and dotless names are stored but never published.
-  for (const h of ["[2001:db8::1]", "192.168.1.20", "unknown", "localhost", "foo_bar.example"]) {
+  // IP literals, address-bearing names, single labels and private suffixes
+  // are stored but never published, and never take a summary slot.
+  const hidden = ["[2001:db8::1]", "192.168.1.20", "unknown", "localhost", "localhost.", "intranet.",
+    "192.168.1.20.nip.io", "c-73-12-34-56.hsd1.ca.comcast.net", "ec2-3-91-1-2.compute-1.amazonaws.com",
+    "nas.local", "host.docker.internal", "printer.home.arpa", "box.tail1234.ts.net", "Router.LAN"];
+  for (const h of [...hidden, "foo_bar.example.com"]) {
     for (let i = 0; i < 5; i++) {
       await worker.fetch(req("/v1/events", { host: h, strategy: "cronet", ok: true, status: 200 }, "US"), env);
     }
   }
-  assert.equal(all(env, "SELECT count(DISTINCT host) AS c FROM events")[0].c, 8);
+  assert.equal(all(env, "SELECT count(DISTINCT host) AS c FROM events")[0].c, hidden.length + 4);
   const pub = (await summaryRows(env.TELEMETRY, today, 500)).map(r => r.host);
-  assert.deepEqual(pub, ["foo_bar.example", "a.example", "b.example", "c.example"]);
+  assert.deepEqual(pub, ["foo_bar.example.com", "a.example.com", "b.example.com", "c.example.com"]);
+  // With a tight limit the busy hidden hosts must not take the dimension
+  // slots: the published rows still carry their breakdowns.
+  const tight = await summaryRows(env.TELEMETRY, today, 2);
+  assert.deepEqual(tight.map(r => r.host), ["foo_bar.example.com", "a.example.com"]);
+  assert.ok(tight.every(r => Object.keys(r.status_dist).length > 0), JSON.stringify(tight));
 }
 
 // Storage failures never fail the request (telemetry is best effort).
