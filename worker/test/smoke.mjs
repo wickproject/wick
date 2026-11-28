@@ -246,6 +246,16 @@ for (const c of cases) {
   const rows = await summaryRows(env.TELEMETRY, today, 2);
   assert.deepEqual(rows.map(r => r.host), ["a.example", "b.example"]);
   assert.ok(rows.every(r => r.status_dist["200"] === 1 && r.tool_dist.wick_fetch === 1), JSON.stringify(rows));
+
+  // IP literals and dotless names are stored but never published.
+  for (const h of ["[2001:db8::1]", "192.168.1.20", "unknown", "localhost", "foo_bar.example"]) {
+    for (let i = 0; i < 5; i++) {
+      await worker.fetch(req("/v1/events", { host: h, strategy: "cronet", ok: true, status: 200 }, "US"), env);
+    }
+  }
+  assert.equal(all(env, "SELECT count(DISTINCT host) AS c FROM events")[0].c, 8);
+  const pub = (await summaryRows(env.TELEMETRY, today, 500)).map(r => r.host);
+  assert.deepEqual(pub, ["foo_bar.example", "a.example", "b.example", "c.example"]);
 }
 
 // Storage failures never fail the request (telemetry is best effort).

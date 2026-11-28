@@ -137,13 +137,19 @@ export async function summaryRows(db, since, limit) {
   // so they read the same data. The second reads dimensions for just those
   // rows through event_dims_host, so a cache miss reads O(limit) host
   // histories rather than the whole week.
-  const top = `SELECT host, strategy FROM events WHERE date >= ?1
+  // Only DNS names are public: hosts with a dot that aren't IP literals.
+  // That leaves out IPv4/IPv6 addresses (an address can point at one
+  // user's network, and an EUI-64 IPv6 address embeds a MAC), the client's
+  // "unknown" placeholder and single-label names like localhost.
+  const publicHost = `instr(host, '.') > 0 AND host NOT LIKE '[%'
+                      AND host GLOB '*[^0-9.]*'`;
+  const top = `SELECT host, strategy FROM events WHERE date >= ?1 AND ${publicHost}
                GROUP BY host, strategy ORDER BY sum(fetches) DESC, host, strategy LIMIT ?2`;
   const [{ results: rows }, { results: dims }] = await db.batch([
     db.prepare(
       `SELECT host, strategy, sum(fetches) AS fetches, sum(successes) AS successes,
               sum(total_ms) AS total_ms, sum(retries) AS retries, sum(retry_successes) AS retry_successes
-       FROM events WHERE date >= ?1
+       FROM events WHERE date >= ?1 AND ${publicHost}
        GROUP BY host, strategy ORDER BY fetches DESC, host, strategy LIMIT ?2`,
     ).bind(since, limit),
     db.prepare(

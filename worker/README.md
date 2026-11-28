@@ -39,7 +39,7 @@ Bindings declared in `wrangler.toml`:
 
 A daily cron (`[triggers]` in `wrangler.toml`, `scheduled()` in `src/index.js`) deletes telemetry past retention: 30 days for events and feedback, 90 days for pings and failure reports.
 
-Moving history out of KV (once, after deploying the D1 worker). The SQL's first statement records the run in `backfill_runs`, so executing it again fails at that statement instead of double-counting; if a run fails partway, check what landed before retrying:
+Moving history out of KV (once, after deploying the D1 worker). The SQL's opening `INSERT INTO backfill_runs` records the run, so executing it again fails at that statement instead of double-counting; if a run fails partway, check what landed before retrying:
 
 ```bash
 node scripts/backfill-kv-to-d1.mjs > /tmp/backfill.sql
@@ -85,6 +85,8 @@ Tables (see `migrations/0001_telemetry.sql`):
 | `error_log` | id | individual failure reports, at most 1,000 a day | 90 days |
 | `feedback` | id | capability requests | 30 days |
 | `daily_caps` | name, date | per-day counters behind the `error_log` and `feedback` caps | 90 days |
+
+The public summary lists only DNS names: IP-literal hosts, single-label names like `localhost` and the client's `unknown` placeholder are stored but left out.
 
 `country` is the caller's country as Cloudflare geolocates it (`request.cf.country`: ISO code, `T1` for Tor, `XX` unknown). Only the code is stored. It is kept out of the public `/v1/stats/summary`, since per-host country counts can single out one user.
 

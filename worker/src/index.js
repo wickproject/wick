@@ -100,11 +100,12 @@ function isTool(t) {
 }
 
 /**
- * A hostname (letters, digits, dots, hyphens; RFC 952/1123, at most 253
- * chars) or a bracketed IPv6 literal, as the client's url::Url::host_str
- * reports hosts.
+ * A hostname (letters, digits, dots, hyphens, and underscores as some real
+ * DNS labels use; at most 253 chars) or a bracketed IPv6 literal, as the
+ * client's url::Url::host_str reports hosts. IP literals are stored but
+ * never published (see summaryRows).
  */
-const HOST_RE = /^([a-zA-Z0-9.-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])$/;
+const HOST_RE = /^([a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])$/;
 
 /**
  * Caller country from Cloudflare's own geolocation (request.cf.country):

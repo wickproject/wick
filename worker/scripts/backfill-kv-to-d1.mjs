@@ -9,8 +9,8 @@
 // Reads every evt:, ping:, pingc:, errors:, errorlog: and fb: key (about
 // one KV read per key) and prints upserts that ADD to existing counts, so
 // it merges with whatever the D1-backed worker has already recorded. Run it
-// once, after deploying that worker. The file's first statement records the
-// run in backfill_runs, so executing it a second time fails at that
+// once, after deploying that worker. The INSERT INTO backfill_runs near the
+// top records the run, so executing it a second time fails at that
 // statement instead of double-counting. If a run fails partway, check what
 // landed before retrying.
 import { execFileSync } from "node:child_process";
