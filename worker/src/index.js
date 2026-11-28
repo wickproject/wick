@@ -152,8 +152,9 @@ function looksLikeSecret(word) {
   const innerUpper = (alnum.slice(1).match(/[A-Z]/g) || []).length;
   return mixed || (innerUpper >= 3 && /[a-z]/.test(alnum));
 }
+/** Mirrors is_domain in rust/src/analytics.rs, including the 253-char DNS limit. */
 function isDomain(h) {
-  return h.includes(".") && /^[A-Za-z0-9.-]+$/.test(h) && /\.[A-Za-z]{2,}$/.test(h);
+  return h.length <= 253 && h.includes(".") && /^[A-Za-z0-9.-]+$/.test(h) && /\.[A-Za-z]{2,}$/.test(h);
 }
 function isPlaceholder(word) {
   const w = word.replace(/^\(+/, "").replace(/[.,;:!?)]+$/, "");
@@ -221,7 +222,12 @@ function capWords(text, max) {
   let len = 0;
   for (const word of text.split(" ")) {
     const add = Array.from(word).length + (out.length ? 1 : 0);
-    if (len + add > max) break;
+    if (len + add > max) {
+      // A first word that alone exceeds the cap becomes a placeholder, so
+      // the result is never empty. Mirrors cap_words in rust/src/analytics.rs.
+      if (!out.length) out.push("[redacted]");
+      break;
+    }
     out.push(word);
     len += add;
   }

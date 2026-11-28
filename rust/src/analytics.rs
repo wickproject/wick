@@ -304,6 +304,11 @@ fn cap_words(text: &str, max: usize) -> String {
     for word in text.split(' ') {
         let add = word.chars().count() + usize::from(len > 0);
         if len + add > max {
+            // A first word that alone exceeds the cap becomes a placeholder,
+            // so the result is never empty.
+            if len == 0 {
+                out.push_str("[redacted]");
+            }
             break;
         }
         if len > 0 {
@@ -353,9 +358,13 @@ fn url_tag(authority: &str) -> String {
     }
 }
 
+/// A DNS name: at most 253 characters (the DNS limit, which also keeps a
+/// `[url:host]` tag well under `FEEDBACK_MAX_CHARS`), with a dot and an
+/// alphabetic TLD.
 fn is_domain(host: &str) -> bool {
     let tld = host.rsplit('.').next().unwrap_or("");
-    host.contains('.')
+    host.len() <= 253
+        && host.contains('.')
         && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
         && tld.len() >= 2
         && tld.chars().all(|c| c.is_ascii_alphabetic())
@@ -589,6 +598,12 @@ mod tests {
             let once = scrub(&c.input);
             assert_eq!(scrub(&once), once, "second pass changed {:?}", c.input);
         }
+    }
+
+    #[test]
+    fn cap_words_never_returns_empty() {
+        assert_eq!(cap_words(&"z".repeat(700), 600), "[redacted]");
+        assert_eq!(cap_words("ok", 600), "ok");
     }
 
     #[test]
