@@ -36,8 +36,10 @@ CREATE INDEX event_dims_host ON event_dims (host, strategy, date);
 
 -- The public summary's k-anonymity check (distinct countries per host for
 -- the week) reads only country rows through this partial index, so only
--- new country rows pay its extra write.
-CREATE INDEX event_dims_country ON event_dims (host, value, date) WHERE dim = 'country';
+-- new country rows pay its extra write. The query names it with INDEXED
+-- BY: without table statistics SQLite would otherwise pick the wider
+-- event_dims_host and scan every dimension row.
+CREATE INDEX event_dims_country ON event_dims (date, host, value) WHERE dim = 'country';
 
 -- Daily usage pings (was ping:<date>:<event>:<os>:<version>). The old
 -- ping:<date>:total counter is SUM(n) for the day. 90-day retention.

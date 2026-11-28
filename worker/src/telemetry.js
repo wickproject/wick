@@ -157,7 +157,8 @@ export async function summaryRows(db, since, limit) {
     "host GLOB '*[^0-9.]*'",
     "host NOT GLOB '*[0-9][.-][0-9]*[.-][0-9]*[.-][0-9]*'",
     ...privateSuffixes.map(x => `host NOT LIKE '%.${x}' AND host <> '${x}'`),
-    `host IN (SELECT host FROM event_dims WHERE date >= ?1 AND dim = 'country'
+    `host IN (SELECT host FROM event_dims INDEXED BY event_dims_country
+              WHERE date >= ?1 AND dim = 'country'
               AND value NOT IN ('XX', 'T1') GROUP BY host HAVING count(DISTINCT value) >= ?3)`,
   ].join(" AND ");
   // Both queries pick the same top rows: the same deterministic order (ties

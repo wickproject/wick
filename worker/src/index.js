@@ -118,7 +118,9 @@ function normalizeHost(h) {
   if (h.length > 260) return "";
   let end = h.length;
   while (end > 0 && h.charCodeAt(end - 1) === 46) end--; // "."
-  return h.slice(0, end).toLowerCase();
+  // ASCII letters only: String#toLowerCase would turn some non-ASCII
+  // characters (the Kelvin sign) into ASCII and let them pass HOST_RE.
+  return h.slice(0, end).replace(/[A-Z]/g, c => c.toLowerCase());
 }
 
 /**
@@ -193,7 +195,14 @@ function scrubText(v) {
   // Output is capped at FEEDBACK_MAX_CHARS, so bound the input too: the
   // per-word edge-punctuation regexes backtrack quadratically on one huge
   // word, and the endpoint is unauthenticated.
-  v = v.slice(0, FEEDBACK_MAX_CHARS * 4);
+  // When cut, drop the partial last word: a fragment (the start of a key
+  // or number) could pass checks the whole word would fail.
+  if (v.length > FEEDBACK_MAX_CHARS * 4) {
+    v = v.slice(0, FEEDBACK_MAX_CHARS * 4);
+    let i = v.length;
+    while (i > 0 && !/\s/.test(v[i - 1])) i--;
+    v = v.slice(0, i);
+  }
   const words = v.split(/\s+/).filter(Boolean).map(scrubWord).join(" ");
   return capWords(maskDigitRuns(words), FEEDBACK_MAX_CHARS) || null;
 }

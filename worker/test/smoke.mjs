@@ -215,6 +215,17 @@ for (const c of cases) {
   assert.ok(rec.task.split(" ").every(w => w === "word" || w === "[url:example.com]"), rec.task.slice(-30));
 }
 
+// Feedback: input cut for length never leaves a fragment of the cut word.
+{
+  const env = makeEnv();
+  const filler = Array(600).fill("https://e.com/x").join(" "); // 600 short [url:e.com] tags
+  const tail = " " + "ab12".repeat(10);                        // a 40-char key straddling the cut
+  const task = filler.slice(0, 2400 - 6) + tail;
+  await worker.fetch(req("/v1/feedback", { task }), env);
+  const [rec] = feedbackRecords(env);
+  assert.ok(!/ab12/.test(rec.task), rec.task.slice(-40));
+}
+
 // Feedback: a huge single word is scrubbed quickly.
 {
   const env = makeEnv();
@@ -286,6 +297,9 @@ for (const c of cases) {
   await post("printer.home.arpa..", "US");
   await post("printer.home.arpa..", "DE");
   assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host = 'printer.home.arpa'")[0].c, 1);
+  // Non-ASCII that lowercases to ASCII (Kelvin sign) stays rejected.
+  await post("\u212Aexample.com", "US");
+  assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host = 'kexample.com'")[0].c, 0);
   // A huge host of dots is rejected quickly (no regex backtracking).
   const t0 = Date.now();
   await post(".".repeat(200000) + "x", "US");
