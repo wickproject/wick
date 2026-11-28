@@ -4,6 +4,11 @@
  * concurrent increments are never lost, and each request's writes go in
  * one batch (one round trip). Callers validate and normalize inputs; this
  * module only binds them as parameters.
+ *
+ * Write budget (Workers Free: 100,000 rows written a day): a /v1/events
+ * request writes 3-5 rows (events plus 2-4 event_dims), and one more per
+ * event_dims row created that day, for its event_dims_host index entry.
+ * At ~400 fetches a day that is a few thousand rows.
  */
 
 /** Days kept per table, enforced by `pruneTelemetry` from the daily cron. */
@@ -23,14 +28,15 @@ export const RETENTION_DAYS = {
  * (an INSERT ... SELECT ... without a WHERE) only while the counter is at
  * most `cap`. Both go in one batch, which D1 runs as a transaction, so the
  * cap holds under concurrency and costs one counter-row read per insert.
+ * The counter stops at cap + 1, so requests past the cap write nothing.
  */
 function capped(db, name, date, cap, insertSql, args) {
   const n = args.length;
   return [
     db.prepare(
       `INSERT INTO daily_caps (name, date, n) VALUES (?1, ?2, 1)
-       ON CONFLICT (name, date) DO UPDATE SET n = n + 1`,
-    ).bind(name, date),
+       ON CONFLICT (name, date) DO UPDATE SET n = n + 1 WHERE n <= ?3`,
+    ).bind(name, date, cap),
     db.prepare(
       `${insertSql} WHERE (SELECT n FROM daily_caps WHERE name = ?${n + 1} AND date = ?${n + 2}) <= ?${n + 3}`,
     ).bind(...args, name, date, cap),
@@ -126,22 +132,28 @@ export async function storeFeedback(db, r, cap) {
  * single out one user.
  */
 export async function summaryRows(db, since, limit) {
-  const { results: rows } = await db.prepare(
-    `SELECT host, strategy, sum(fetches) AS fetches, sum(successes) AS successes,
-            sum(total_ms) AS total_ms, sum(retries) AS retries, sum(retry_successes) AS retry_successes
-     FROM events WHERE date >= ?1
-     GROUP BY host, strategy ORDER BY fetches DESC LIMIT ?2`,
-  ).bind(since, limit).all();
-  // Dimensions for just the rows returned, through event_dims_host, so a
-  // cache miss reads O(limit) host histories rather than the whole week.
-  const { results: dims } = await db.prepare(
-    `SELECT d.host, d.strategy, d.dim, d.value, sum(d.n) AS n
-     FROM (SELECT host, strategy FROM events WHERE date >= ?1
-           GROUP BY host, strategy ORDER BY sum(fetches) DESC LIMIT ?2) AS top
-     JOIN event_dims AS d ON d.host = top.host AND d.strategy = top.strategy AND d.date >= ?1
-     WHERE d.dim IN ('status', 'error_kind', 'tool')
-     GROUP BY d.host, d.strategy, d.dim, d.value`,
-  ).bind(since, limit).all();
+  // Both queries pick the same top rows: the same deterministic order (ties
+  // broken by host, strategy) in one batch, which D1 runs as a transaction,
+  // so they read the same data. The second reads dimensions for just those
+  // rows through event_dims_host, so a cache miss reads O(limit) host
+  // histories rather than the whole week.
+  const top = `SELECT host, strategy FROM events WHERE date >= ?1
+               GROUP BY host, strategy ORDER BY sum(fetches) DESC, host, strategy LIMIT ?2`;
+  const [{ results: rows }, { results: dims }] = await db.batch([
+    db.prepare(
+      `SELECT host, strategy, sum(fetches) AS fetches, sum(successes) AS successes,
+              sum(total_ms) AS total_ms, sum(retries) AS retries, sum(retry_successes) AS retry_successes
+       FROM events WHERE date >= ?1
+       GROUP BY host, strategy ORDER BY fetches DESC, host, strategy LIMIT ?2`,
+    ).bind(since, limit),
+    db.prepare(
+      `SELECT d.host, d.strategy, d.dim, d.value, sum(d.n) AS n
+       FROM (${top}) AS top
+       JOIN event_dims AS d ON d.host = top.host AND d.strategy = top.strategy AND d.date >= ?1
+       WHERE d.dim IN ('status', 'error_kind', 'tool')
+       GROUP BY d.host, d.strategy, d.dim, d.value`,
+    ).bind(since, limit),
+  ]);
   const byKey = new Map(rows.map(r => [`${r.host}|${r.strategy}`, {
     ...r, status_dist: {}, error_kind_dist: {}, tool_dist: {},
   }]));

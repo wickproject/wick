@@ -111,5 +111,12 @@ for (const [key, raw] of Object.entries(bulkGet(listKeys("fb:")))) {
     [id, date, r.kind || "other", r.task || "", r.tried, r.failure, r.host, r.tool, r.country || "XX", r.version, r.os, r.at || `${date}T00:00:00Z`].map(q).join(", ")});`);
 }
 
+// The worker's daily caps count accepted rows in daily_caps; make them
+// count the backfilled rows too, so cutover day can't exceed a cap.
+for (const name of ["error_log", "feedback"]) {
+  sql.push(`INSERT INTO daily_caps (name, date, n) SELECT '${name}', date, count(*) FROM ${name} WHERE true GROUP BY date ` +
+    "ON CONFLICT (name, date) DO UPDATE SET n = max(n, excluded.n);");
+}
+
 process.stdout.write(sql.join("\n") + "\n");
 process.stderr.write(`backfill: ${sql.length} statements\n`);

@@ -30,7 +30,8 @@ CREATE TABLE event_dims (
 ) WITHOUT ROWID;
 
 -- Lets the public summary fetch dimensions for just its top rows instead
--- of scanning every host's dimensions for the week.
+-- of scanning every host's dimensions for the week. Costs one extra row
+-- written per new event_dims row (increments don't touch indexed columns).
 CREATE INDEX event_dims_host ON event_dims (host, strategy, date);
 
 -- Daily usage pings (was ping:<date>:<event>:<os>:<version>). The old
@@ -77,7 +78,8 @@ CREATE TABLE error_log (
 CREATE INDEX error_log_date ON error_log (date);
 
 -- Capability requests from wick_request_capability (was fb:<date>:<uuid>).
--- The daily cap is enforced atomically by the insert. 30 days.
+-- The daily cap is a daily_caps counter checked in the insert's
+-- transaction. 30 days.
 CREATE TABLE feedback (
   id      TEXT PRIMARY KEY,
   date    TEXT NOT NULL,

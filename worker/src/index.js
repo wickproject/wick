@@ -100,6 +100,13 @@ function isTool(t) {
 }
 
 /**
+ * A hostname (letters, digits, dots, hyphens; RFC 952/1123, at most 253
+ * chars) or a bracketed IPv6 literal, as the client's url::Url::host_str
+ * reports hosts.
+ */
+const HOST_RE = /^([a-zA-Z0-9.-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])$/;
+
+/**
  * Caller country from Cloudflare's own geolocation (request.cf.country):
  * an ISO 3166 alpha-2 code, "T1" for Tor, or "XX" when unknown. Only this
  * code is stored, never the IP it came from.
@@ -212,9 +219,9 @@ function maskDigitRuns(text) {
 /**
  * Ceiling on feedback records per UTC day, across all callers, enforced
  * atomically in D1 (see storeFeedback). Each accepted record writes about
- * four rows (the row, its primary-key and date indexes, the day's counter),
- * so the cap uses at most 2% of the Workers Free D1 budget of 100,000 rows
- * written a day.
+ * four rows (the row, its primary-key and date indexes, the day's counter)
+ * and requests past the cap write none, so the cap uses at most 2% of the
+ * Workers Free D1 budget of 100,000 rows written a day.
  */
 const FEEDBACK_DAILY_CAP = 500;
 
@@ -275,10 +282,7 @@ export default {
       const event = field(body.event, /^[a-z_]{1,20}$/);
       const os = field(body.os, /^[a-z0-9_]{1,20}$/);
       const version = field(body.version, /^[0-9A-Za-z.+-]{1,20}$/);
-      // Hostname, or a bracketed IPv6 literal as url::Url::host_str gives it.
-      const domain = typeof body.domain === "string"
-        && /^([a-zA-Z0-9.-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])$/.test(body.domain)
-        ? body.domain : null;
+      const domain = typeof body.domain === "string" && HOST_RE.test(body.domain) ? body.domain : null;
       const failure = event === "error" && domain ? {
         domain,
         error: field(body.error, /^[a-z_]{1,32}$/),
@@ -317,11 +321,10 @@ export default {
       }
       if (!body || typeof body !== "object") return new Response("bad json\n", { status: 400, headers });
 
-      // Hostnames follow RFC 952/1123 (letters, digits, dots, hyphens; at
-      // most 253 chars). Strategies are ASCII word characters.
-      const host = String(body.host || "").slice(0, 253);
+      // Hosts per HOST_RE; strategies are ASCII word characters.
+      const host = typeof body.host === "string" ? body.host : "";
       const strategy = String(body.strategy || "").slice(0, 32);
-      if (!host || !/^[a-zA-Z0-9.-]+$/.test(host)) {
+      if (!HOST_RE.test(host)) {
         return new Response(null, { status: 204, headers });
       }
       if (!strategy || !/^[a-zA-Z0-9_-]+$/.test(strategy)) {
@@ -384,8 +387,7 @@ export default {
       const task = scrubText(body.task);
       if (!task) return new Response("task required\n", { status: 400, headers });
 
-      const host = typeof body.host === "string" && /^[a-zA-Z0-9.-]{1,253}$/.test(body.host)
-        ? body.host : null;
+      const host = typeof body.host === "string" && HOST_RE.test(body.host) ? body.host : null;
       const now = new Date();
       try {
         await storeFeedback(env.TELEMETRY, {

@@ -14,6 +14,7 @@ globalThis.Response = class extends NodeResponse {
 };
 
 const worker = (await import(new URL("../src/index.js", import.meta.url))).default;
+const { summaryRows } = await import(new URL("../src/telemetry.js", import.meta.url));
 const cases = JSON.parse(readFileSync(new URL("./scrub-cases.json", import.meta.url), "utf8"));
 const migrationsDir = new URL("../migrations/", import.meta.url);
 const migrations = readdirSync(migrationsDir).filter(f => f.endsWith(".sql")).sort()
@@ -33,7 +34,10 @@ function d1(db) {
     if (v === undefined) throw new TypeError(`D1_TYPE_ERROR: undefined bound at ?${i + 1}`);
     return [String(i + 1), v];
   }));
-  const runSync = (sql, args) => ({ success: true, meta: { changes: Number(db.prepare(sql).run(params(args)).changes) } });
+  // In a batch, D1 returns rows for queries and change counts for writes.
+  const runSync = (sql, args) => /^\s*(SELECT|WITH)\b/i.test(sql)
+    ? { success: true, results: db.prepare(sql).all(params(args)), meta: {} }
+    : { success: true, meta: { changes: Number(db.prepare(sql).run(params(args)).changes) } };
   const stmt = (sql, args = []) => ({
     bind: (...a) => stmt(sql, a),
     run: async () => runSync(sql, args),
@@ -105,6 +109,12 @@ const feedbackRecords = env => all(env, "SELECT * FROM feedback ORDER BY at");
   await ev({ status: 403, error_kind: "reset" });
   await ev({ status: 0, error_kind: "bogus" });
   assert.deepEqual(dist(env, "error_kind"), { reset: 1 });
+
+  // Bracketed IPv6 hosts are accepted, as the client reports them.
+  await worker.fetch(req("/v1/events", { host: "[2001:db8::1]", strategy: "cronet", ok: true, status: 200 }), env);
+  assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host = '[2001:db8::1]'")[0].c, 1);
+  env.db.prepare("DELETE FROM events WHERE host = '[2001:db8::1]'").run();
+  env.db.prepare("DELETE FROM event_dims WHERE host = '[2001:db8::1]'").run();
 
   // Bad host or strategy is ignored.
   await worker.fetch(req("/v1/events", { host: "bad host!", strategy: "x" }), env);
@@ -223,6 +233,19 @@ for (const c of cases) {
     worker.fetch(req("/v1/feedback", { task: "late" }), full)));
   assert.ok(rs.every(r => r.status === 204));
   assert.equal(all(full, "SELECT count(*) AS c FROM feedback WHERE date = ?", today)[0].c, 1);
+  // Past the cap the counter stops at cap + 1: rejected posts write nothing.
+  assert.equal(all(full, "SELECT n FROM daily_caps WHERE name = 'feedback'")[0].n, 501);
+}
+
+// Summary: at a tie on the cutoff, rows and their dimensions agree.
+{
+  const env = makeEnv();
+  for (const h of ["c.example", "a.example", "b.example"]) {
+    await worker.fetch(req("/v1/events", { host: h, strategy: "cronet", ok: true, status: 200, tool: "wick_fetch" }, "US"), env);
+  }
+  const rows = await summaryRows(env.TELEMETRY, today, 2);
+  assert.deepEqual(rows.map(r => r.host), ["a.example", "b.example"]);
+  assert.ok(rows.every(r => r.status_dist["200"] === 1 && r.tool_dist.wick_fetch === 1), JSON.stringify(rows));
 }
 
 // Storage failures never fail the request (telemetry is best effort).
