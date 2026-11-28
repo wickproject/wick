@@ -237,33 +237,48 @@ for (const c of cases) {
   assert.equal(all(full, "SELECT n FROM daily_caps WHERE name = 'feedback'")[0].n, 501);
 }
 
-// Summary: at a tie on the cutoff, rows and their dimensions agree.
+// Summary: k-anonymity, name filters, normalization, and tie handling.
 {
   const env = makeEnv();
+  const post = (host, country, extra = {}) => worker.fetch(req("/v1/events",
+    { host, strategy: "cronet", ok: true, status: 200, tool: "wick_fetch", ...extra }, country), env);
+
+  // Reported from two countries: public. Ties at the cutoff resolve by host
+  // and the rows keep their breakdowns.
   for (const h of ["c.example.com", "a.example.com", "b.example.com"]) {
-    await worker.fetch(req("/v1/events", { host: h, strategy: "cronet", ok: true, status: 200, tool: "wick_fetch" }, "US"), env);
+    await post(h, "US");
+    await post(h, "DE");
   }
   const rows = await summaryRows(env.TELEMETRY, today, 2);
   assert.deepEqual(rows.map(r => r.host), ["a.example.com", "b.example.com"]);
-  assert.ok(rows.every(r => r.status_dist["200"] === 1 && r.tool_dist.wick_fetch === 1), JSON.stringify(rows));
+  assert.ok(rows.every(r => r.status_dist["200"] === 2 && r.tool_dist.wick_fetch === 2), JSON.stringify(rows));
 
-  // IP literals, address-bearing names, single labels and private suffixes
-  // are stored but never published, and never take a summary slot.
-  const hidden = ["[2001:db8::1]", "192.168.1.20", "unknown", "localhost", "localhost.", "intranet.",
+  // One country only (however busy), or only unknown / Tor: never public.
+  for (let i = 0; i < 9; i++) await post("solo.example.com", "LV");
+  await post("anon.example.com", "XX");
+  await post("anon.example.com", "T1");
+
+  // Name filters apply even with two countries.
+  const hidden = ["[2001:db8::1]", "192.168.1.20", "unknown", "localhost", "intranet",
     "192.168.1.20.nip.io", "c-73-12-34-56.hsd1.ca.comcast.net", "ec2-3-91-1-2.compute-1.amazonaws.com",
-    "nas.local", "host.docker.internal", "printer.home.arpa", "box.tail1234.ts.net", "Router.LAN"];
-  for (const h of [...hidden, "foo_bar.example.com"]) {
-    for (let i = 0; i < 5; i++) {
-      await worker.fetch(req("/v1/events", { host: h, strategy: "cronet", ok: true, status: 200 }, "US"), env);
-    }
+    "nas.local", "host.docker.internal", "printer.home.arpa", "box.tail1234.ts.net", "router.lan",
+    "nas.localdomain", "nas.fritz.box", "abcdefghijklmnop.onion", "my-host.alt",
+    "2001-db8-ab-cd-ef12-34ff-fe56-7890.sslip.io", "app-c0a80114.nip.io"];
+  for (const h of hidden) {
+    for (let i = 0; i < 5; i++) { await post(h, "US"); await post(h, "DE"); }
   }
-  assert.equal(all(env, "SELECT count(DISTINCT host) AS c FROM events")[0].c, hidden.length + 4);
+
+  // Spellings of one host are stored as one.
+  await post("Busy.Example.COM.", "US");
+  await post("busy.example.com", "FR");
+  await post("busy.example.com", "FR");
+  assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host LIKE '%busy%'")[0].c, 1);
+
   const pub = (await summaryRows(env.TELEMETRY, today, 500)).map(r => r.host);
-  assert.deepEqual(pub, ["foo_bar.example.com", "a.example.com", "b.example.com", "c.example.com"]);
-  // With a tight limit the busy hidden hosts must not take the dimension
-  // slots: the published rows still carry their breakdowns.
+  assert.deepEqual(pub, ["busy.example.com", "a.example.com", "b.example.com", "c.example.com"]);
+  // With a tight limit, hidden hosts never take a dimension slot.
   const tight = await summaryRows(env.TELEMETRY, today, 2);
-  assert.deepEqual(tight.map(r => r.host), ["foo_bar.example.com", "a.example.com"]);
+  assert.deepEqual(tight.map(r => r.host), ["busy.example.com", "a.example.com"]);
   assert.ok(tight.every(r => Object.keys(r.status_dist).length > 0), JSON.stringify(tight));
 }
 

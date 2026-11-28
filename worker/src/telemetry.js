@@ -43,6 +43,12 @@ function capped(db, name, date, cap, insertSql, args) {
   ];
 }
 
+/**
+ * Distinct caller countries (excluding unknown and Tor) a host needs in
+ * the summary window before it appears in the public summary.
+ */
+export const PUBLIC_MIN_COUNTRIES = 2;
+
 /** Most failure reports kept per day in error_log. */
 export const ERROR_LOG_DAILY_CAP = 1000;
 
@@ -132,29 +138,33 @@ export async function storeFeedback(db, r, cap) {
  * single out one user.
  */
 export async function summaryRows(db, since, limit) {
+  // Which hosts are public. The main guard is k-anonymity: a host is
+  // published only once it has been reported from at least
+  // PUBLIC_MIN_COUNTRIES distinct real countries in the window, our
+  // stand-in for "more than one user" since no client identifier is
+  // stored. That keeps one person's private hosts and niche browsing off
+  // the page. The name filters on top are best effort: IP literals and
+  // names spelling out an IPv4 address, single-label names (localhost, the
+  // client's "unknown" placeholder), and private, special-use or
+  // wildcard-DNS suffixes. Hosts are stored lowercased without a trailing
+  // dot (see the /v1/events handler), so grouping on `host` is consistent.
+  const privateSuffixes = ["local", "localhost", "localdomain", "internal", "lan", "home.arpa",
+    "ts.net", "test", "invalid", "example", "intranet", "corp", "home", "onion", "i2p", "alt",
+    "fritz.box", "nip.io", "sslip.io", "xip.io", "traefik.me", "localtest.me", "lvh.me"];
+  const publicHost = [
+    "instr(host, '.') > 0",
+    "host NOT LIKE '[%'",
+    "host GLOB '*[^0-9.]*'",
+    "host NOT GLOB '*[0-9][.-][0-9]*[.-][0-9]*[.-][0-9]*'",
+    ...privateSuffixes.map(x => `host NOT LIKE '%.${x}' AND host <> '${x}'`),
+    `host IN (SELECT host FROM event_dims WHERE date >= ?1 AND dim = 'country'
+              AND value NOT IN ('XX', 'T1') GROUP BY host HAVING count(DISTINCT value) >= ?3)`,
+  ].join(" AND ");
   // Both queries pick the same top rows: the same deterministic order (ties
   // broken by host, strategy) in one batch, which D1 runs as a transaction,
   // so they read the same data. The second reads dimensions for just those
   // rows through event_dims_host, so a cache miss reads O(limit) host
   // histories rather than the whole week.
-  // Only public DNS names are published. Left out, though still stored:
-  // IP literals and names that spell out an address (192.168.1.20.nip.io,
-  // c-73-12-34-56.hsd1.ca.comcast.net), since an address can point at one
-  // user's network and an EUI-64 IPv6 address embeds a MAC; single-label
-  // names (localhost, the client's "unknown" placeholder, trailing dot
-  // included); and private or reserved suffixes that name a user's own
-  // machines. The embedded-address check is loose on purpose: hiding a few
-  // ordinary hosts is the safe way to be wrong.
-  const name = "lower(rtrim(host, '.'))";
-  const privateSuffixes = ["local", "localhost", "internal", "lan", "home.arpa", "ts.net",
-    "test", "invalid", "example", "intranet", "corp", "home"];
-  const publicHost = [
-    `instr(${name}, '.') > 0`,
-    "host NOT LIKE '[%'",
-    `${name} GLOB '*[^0-9.]*'`,
-    `${name} NOT GLOB '*[0-9][.-][0-9]*[.-][0-9]*[.-][0-9]*'`,
-    ...privateSuffixes.map(s => `${name} NOT LIKE '%.${s}' AND ${name} <> '${s}'`),
-  ].join(" AND ");
   const top = `SELECT host, strategy FROM events WHERE date >= ?1 AND ${publicHost}
                GROUP BY host, strategy ORDER BY sum(fetches) DESC, host, strategy LIMIT ?2`;
   const [{ results: rows }, { results: dims }] = await db.batch([
@@ -163,14 +173,14 @@ export async function summaryRows(db, since, limit) {
               sum(total_ms) AS total_ms, sum(retries) AS retries, sum(retry_successes) AS retry_successes
        FROM events WHERE date >= ?1 AND ${publicHost}
        GROUP BY host, strategy ORDER BY fetches DESC, host, strategy LIMIT ?2`,
-    ).bind(since, limit),
+    ).bind(since, limit, PUBLIC_MIN_COUNTRIES),
     db.prepare(
       `SELECT d.host, d.strategy, d.dim, d.value, sum(d.n) AS n
        FROM (${top}) AS top
        JOIN event_dims AS d ON d.host = top.host AND d.strategy = top.strategy AND d.date >= ?1
        WHERE d.dim IN ('status', 'error_kind', 'tool')
        GROUP BY d.host, d.strategy, d.dim, d.value`,
-    ).bind(since, limit),
+    ).bind(since, limit, PUBLIC_MIN_COUNTRIES),
   ]);
   const byKey = new Map(rows.map(r => [`${r.host}|${r.strategy}`, {
     ...r, status_dist: {}, error_kind_dist: {}, tool_dist: {},

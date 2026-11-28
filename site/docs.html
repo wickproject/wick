@@ -595,7 +595,7 @@ Options:
 <!-- ═══════════════════════════════════════════ -->
 <h2 id="telemetry">Telemetry</h2>
 
-<p>Wick reports anonymized per-fetch telemetry so we can see which sites work, which need the CEF renderer, and which are currently broken. The aggregated results are public on the <a href="/stats.html">stats page</a>, which lists only public DNS names: IP addresses, names that spell out an address, single-label names and private suffixes such as <code>.local</code> or <code>.internal</code> are never shown there.</p>
+<p>Wick reports anonymized per-fetch telemetry so we can see which sites work, which need the CEF renderer, and which are currently broken. The aggregated results are public on the <a href="/stats.html">stats page</a>. A site appears there only after it has been reported from at least two different countries in the past week, so one person's private hosts or niche browsing don't show up. On top of that, IP addresses, single-label names and private suffixes such as <code>.local</code> or <code>.internal</code> are filtered out (best effort).</p>
 
 <h3>What's collected</h3>
 <ul>

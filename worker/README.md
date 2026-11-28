@@ -86,7 +86,7 @@ Tables (see `migrations/0001_telemetry.sql`):
 | `feedback` | id | capability requests | 30 days |
 | `daily_caps` | name, date | per-day counters behind the `error_log` and `feedback` caps | 90 days |
 
-The public summary lists only DNS names: IP-literal hosts, single-label names like `localhost` and the client's `unknown` placeholder are stored but left out.
+The public summary lists a host only once it has been reported from at least 2 distinct countries in the window (`PUBLIC_MIN_COUNTRIES`, k-anonymity standing in for "more than one user", since no client ID is stored). Best-effort name filters also leave out IP literals, single-label names, the client's `unknown` placeholder and private or wildcard-DNS suffixes. Everything is still stored. Hosts are stored lowercased without a trailing dot.
 
 `country` is the caller's country as Cloudflare geolocates it (`request.cf.country`: ISO code, `T1` for Tor, `XX` unknown). Only the code is stored. It is kept out of the public `/v1/stats/summary`, since per-host country counts can single out one user.
 

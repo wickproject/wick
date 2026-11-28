@@ -107,6 +107,11 @@ function isTool(t) {
  */
 const HOST_RE = /^([a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])$/;
 
+/** One spelling per host: lowercase, no trailing dot. */
+function normalizeHost(h) {
+  return h.toLowerCase().replace(/\.$/, "");
+}
+
 /**
  * Caller country from Cloudflare's own geolocation (request.cf.country):
  * an ISO 3166 alpha-2 code, "T1" for Tor, or "XX" when unknown. Only this
@@ -283,7 +288,7 @@ export default {
       const event = field(body.event, /^[a-z_]{1,20}$/);
       const os = field(body.os, /^[a-z0-9_]{1,20}$/);
       const version = field(body.version, /^[0-9A-Za-z.+-]{1,20}$/);
-      const domain = typeof body.domain === "string" && HOST_RE.test(body.domain) ? body.domain : null;
+      const domain = typeof body.domain === "string" && HOST_RE.test(body.domain) ? normalizeHost(body.domain) : null;
       const failure = event === "error" && domain ? {
         domain,
         error: field(body.error, /^[a-z_]{1,32}$/),
@@ -323,7 +328,7 @@ export default {
       if (!body || typeof body !== "object") return new Response("bad json\n", { status: 400, headers });
 
       // Hosts per HOST_RE; strategies are ASCII word characters.
-      const host = typeof body.host === "string" ? body.host : "";
+      const host = typeof body.host === "string" ? normalizeHost(body.host) : "";
       const strategy = String(body.strategy || "").slice(0, 32);
       if (!HOST_RE.test(host)) {
         return new Response(null, { status: 204, headers });
@@ -388,7 +393,7 @@ export default {
       const task = scrubText(body.task);
       if (!task) return new Response("task required\n", { status: 400, headers });
 
-      const host = typeof body.host === "string" && HOST_RE.test(body.host) ? body.host : null;
+      const host = typeof body.host === "string" && HOST_RE.test(body.host) ? normalizeHost(body.host) : null;
       const now = new Date();
       try {
         await storeFeedback(env.TELEMETRY, {
