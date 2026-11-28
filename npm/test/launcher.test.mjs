@@ -130,6 +130,9 @@ try {
   // Killed mid-download (an MCP client giving up at startup): the partial
   // download is removed.
   const slow = freshPackage();
+  const slowParent = join(slow, "dist", VERSION);
+  const temps = () => (existsSync(slowParent) ? readdirSync(slowParent).filter(n => n.startsWith(".tmp-")) : []);
+  let sawTemp = false;
   const killed = await new Promise(resolve => {
     const child = spawn(process.execPath, [join(slow, "bin/wick"), "x"], {
       env: { ...process.env, HOME: join(slow, "home"), WICK_NPM_DOWNLOAD_BASE: `${base}/slow` },
@@ -137,13 +140,17 @@ try {
     let err = "";
     child.stderr.on("data", d => {
       err += d;
-      if (/downloading/.test(err)) setTimeout(() => child.kill("SIGTERM"), 200);
+      if (/downloading/.test(err)) setTimeout(() => {
+        sawTemp = temps().length > 0;
+        child.kill("SIGTERM");
+      }, 200);
     });
     child.on("exit", (code, signal) => resolve({ code, signal }));
   });
-  assert.equal(killed.code, 143, JSON.stringify(killed));
-  const slowParent = join(slow, "dist", VERSION);
-  assert.deepEqual(existsSync(slowParent) ? readdirSync(slowParent).filter(n => n.startsWith(".tmp-")) : [], []);
+  assert.ok(sawTemp, "a temp dir should exist mid-download");
+  assert.ok(killed.signal === "SIGTERM" || killed.code === 143, JSON.stringify(killed));
+  assert.deepEqual(temps(), []);
+  assert.ok(!existsSync(join(slow, "home", ".wick")), "nothing should fall back to HOME");
 
   // A checksum mismatch installs nothing and runs nothing.
   const bad = freshPackage({ checksum: "0".repeat(64) });

@@ -88,7 +88,13 @@ function download(url, dest) {
           if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
             res.resume();
             if (redirects >= 5) return fail(new Error("too many redirects"));
-            return get(new URL(res.headers.location, u).toString(), redirects + 1);
+            let next;
+            try {
+              next = new URL(res.headers.location, u).toString();
+            } catch (e) {
+              return fail(new Error(`bad redirect from ${u}: ${e.message}`));
+            }
+            return get(next, redirects + 1);
           }
           if (res.statusCode !== 200) {
             res.resume();
@@ -163,8 +169,13 @@ async function ensureBinary() {
   // remove the partial download before exiting.
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
   const onSignal = sig => {
-    fs.rmSync(tmp, { recursive: true, force: true });
-    process.exit(128 + (os.constants.signals[sig] || 0));
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    } catch { /* the day-old sweep gets it */ }
+    // Die by the same signal so our parent sees an interrupt, not an exit.
+    for (const s of signals) process.removeListener(s, onSignal);
+    process.kill(process.pid, sig);
+    setImmediate(() => process.exit(128 + (os.constants.signals[sig] || 0)));
   };
   for (const sig of signals) process.once(sig, onSignal);
   try {
@@ -188,6 +199,11 @@ async function ensureBinary() {
       if (!fs.existsSync(path.join(dir, "wick"))) throw e;
     }
     log("installed.");
+    // The checksum, tar and rename above are synchronous, so a signal that
+    // arrived during them is still queued. Let the event loop deliver it to
+    // onSignal before removing the handlers, or it would be lost and we'd
+    // go on to start the server.
+    await new Promise(resolve => setImmediate(resolve));
   } finally {
     for (const sig of signals) process.removeListener(sig, onSignal);
     fs.rmSync(tmp, { recursive: true, force: true });

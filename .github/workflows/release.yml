@@ -283,7 +283,7 @@ jobs:
           # Re-runs: skip a version the registry already has (200 = present,
           # 404 = not yet; anything else stops the job).
           code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 --retry 3 --retry-delay 5 \
-            "https://registry.modelcontextprotocol.io/v0/servers/io.github.wickproject%2Fwick/versions/${TAG_NAME#v}")
+            "https://registry.modelcontextprotocol.io/v0/servers/io.github.wickproject%2Fwick/versions/${TAG_NAME#v}" || true)
           if [ "$code" = 200 ]; then
             echo "io.github.wickproject/wick ${TAG_NAME#v} is already in the MCP registry; skipping."
             exit 0
