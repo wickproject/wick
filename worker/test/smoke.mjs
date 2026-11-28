@@ -219,6 +219,8 @@ for (const c of cases) {
 {
   const env = makeEnv();
   assert.equal((await worker.fetch(req("/v1/feedback", { task: "" }), env)).status, 400);
+  await worker.fetch(req("/v1/feedback", { task: "dot host", host: "." }), env);
+  assert.equal(all(env, "SELECT host FROM feedback WHERE task = 'dot host'")[0].host, null);
   assert.equal((await worker.fetch(new Request("https://releases.getwick.dev/v1/feedback", { method: "POST", body: "null" }), env)).status, 400);
   assert.equal((await worker.fetch(new Request("https://releases.getwick.dev/v1/events", { method: "POST", body: "7" }), env)).status, 400);
 
@@ -273,6 +275,9 @@ for (const c of cases) {
   await post("busy.example.com", "FR");
   await post("busy.example.com", "FR");
   assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host LIKE '%busy%'")[0].c, 1);
+  await post("printer.home.arpa..", "US");
+  await post("printer.home.arpa..", "DE");
+  assert.equal(all(env, "SELECT count(*) AS c FROM events WHERE host = 'printer.home.arpa'")[0].c, 1);
 
   const pub = (await summaryRows(env.TELEMETRY, today, 500)).map(r => r.host);
   assert.deepEqual(pub, ["busy.example.com", "a.example.com", "b.example.com", "c.example.com"]);

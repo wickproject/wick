@@ -40,6 +40,9 @@ function bulkGet(keys) {
 }
 
 const q = v => (v === null || v === undefined ? "NULL" : `'${String(v).replace(/'/g, "''")}'`);
+// The worker stores hosts lowercased without trailing dots (normalizeHost in
+// src/index.js); the public summary relies on it, so legacy rows match.
+const host_ = h => (h ? String(h).toLowerCase().replace(/\.+$/, "") : h);
 const int = v => (Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : 0);
 const sql = [
   "CREATE TABLE IF NOT EXISTS backfill_runs (name TEXT PRIMARY KEY, at TEXT NOT NULL);",
@@ -56,7 +59,7 @@ const dimUpsert = (date, host, strategy, dim, value, n) =>
 for (const [key, raw] of Object.entries(bulkGet(listKeys("evt:")))) {
   const [, date, ...rest] = key.split(":");
   const strategy = rest.pop();
-  const host = rest.join(":");
+  const host = host_(rest.join(":"));
   let v;
   try { v = JSON.parse(raw); } catch { continue; }
   upsert("events", ["date", "host", "strategy", "fetches", "successes", "total_ms", "retries", "retry_successes"],
@@ -89,7 +92,7 @@ for (const [key, raw] of Object.entries(bulkGet(listKeys("pingc:")))) {
 for (const [key, raw] of Object.entries(bulkGet(listKeys("errors:")))) {
   const [, date, ...rest] = key.split(":");
   const error = rest.pop();
-  upsert("fetch_errors", ["date", "domain", "error", "n"], [q(date), q(rest.join(":")), q(error), int(raw)],
+  upsert("fetch_errors", ["date", "domain", "error", "n"], [q(date), q(host_(rest.join(":"))), q(error), int(raw)],
     ["date", "domain", "error"], "n = n + excluded.n");
 }
 
@@ -97,7 +100,8 @@ for (const [key, raw] of Object.entries(bulkGet(listKeys("errors:")))) {
 for (const [key, raw] of Object.entries(bulkGet(listKeys("errorlog:")))) {
   const date = key.split(":")[1];
   for (const line of String(raw).split("\n").filter(Boolean)) {
-    const [domain, status, error, version, os, pro] = line.split("|");
+    const [rawDomain, status, error, version, os, pro] = line.split("|");
+    const domain = host_(rawDomain);
     sql.push(`INSERT INTO error_log (date, domain, status, error, version, os, pro) VALUES (${[date, domain, status, error, version, os, pro].map(q).join(", ")});`);
   }
 }
@@ -108,7 +112,7 @@ for (const [key, raw] of Object.entries(bulkGet(listKeys("fb:")))) {
   let r;
   try { r = JSON.parse(raw); } catch { continue; }
   sql.push(`INSERT OR IGNORE INTO feedback (id, date, kind, task, tried, failure, host, tool, country, version, os, at) VALUES (${
-    [id, date, r.kind || "other", r.task || "", r.tried, r.failure, r.host, r.tool, r.country || "XX", r.version, r.os, r.at || `${date}T00:00:00Z`].map(q).join(", ")});`);
+    [id, date, r.kind || "other", r.task || "", r.tried, r.failure, host_(r.host), r.tool, r.country || "XX", r.version, r.os, r.at || `${date}T00:00:00Z`].map(q).join(", ")});`);
 }
 
 // The worker's daily caps count accepted rows in daily_caps; make them

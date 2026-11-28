@@ -34,6 +34,11 @@ CREATE TABLE event_dims (
 -- written per new event_dims row (increments don't touch indexed columns).
 CREATE INDEX event_dims_host ON event_dims (host, strategy, date);
 
+-- The public summary's k-anonymity check (distinct countries per host for
+-- the week) reads only country rows through this partial index, so only
+-- new country rows pay its extra write.
+CREATE INDEX event_dims_country ON event_dims (host, value, date) WHERE dim = 'country';
+
 -- Daily usage pings (was ping:<date>:<event>:<os>:<version>). The old
 -- ping:<date>:total counter is SUM(n) for the day. 90-day retention.
 CREATE TABLE pings (

@@ -164,7 +164,8 @@ export async function summaryRows(db, since, limit) {
   // broken by host, strategy) in one batch, which D1 runs as a transaction,
   // so they read the same data. The second reads dimensions for just those
   // rows through event_dims_host, so a cache miss reads O(limit) host
-  // histories rather than the whole week.
+  // histories rather than the whole week. The k-anonymity check reads the
+  // week's country rows, through the partial index event_dims_country.
   const top = `SELECT host, strategy FROM events WHERE date >= ?1 AND ${publicHost}
                GROUP BY host, strategy ORDER BY sum(fetches) DESC, host, strategy LIMIT ?2`;
   const [{ results: rows }, { results: dims }] = await db.batch([

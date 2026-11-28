@@ -109,7 +109,7 @@ const HOST_RE = /^([a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])$/;
 
 /** One spelling per host: lowercase, no trailing dot. */
 function normalizeHost(h) {
-  return h.toLowerCase().replace(/\.$/, "");
+  return h.toLowerCase().replace(/\.+$/, "");
 }
 
 /**
@@ -288,7 +288,8 @@ export default {
       const event = field(body.event, /^[a-z_]{1,20}$/);
       const os = field(body.os, /^[a-z0-9_]{1,20}$/);
       const version = field(body.version, /^[0-9A-Za-z.+-]{1,20}$/);
-      const domain = typeof body.domain === "string" && HOST_RE.test(body.domain) ? normalizeHost(body.domain) : null;
+      const rawDomain = typeof body.domain === "string" ? normalizeHost(body.domain) : "";
+      const domain = HOST_RE.test(rawDomain) ? rawDomain : null;
       const failure = event === "error" && domain ? {
         domain,
         error: field(body.error, /^[a-z_]{1,32}$/),
@@ -393,7 +394,8 @@ export default {
       const task = scrubText(body.task);
       if (!task) return new Response("task required\n", { status: 400, headers });
 
-      const host = typeof body.host === "string" && HOST_RE.test(body.host) ? normalizeHost(body.host) : null;
+      const rawHost = typeof body.host === "string" ? normalizeHost(body.host) : "";
+      const host = HOST_RE.test(rawHost) ? rawHost : null;
       const now = new Date();
       try {
         await storeFeedback(env.TELEMETRY, {
@@ -422,7 +424,7 @@ export default {
     // serves the page runs the queries at most once per 15 minutes.
     if (request.method === "GET" && path === "/v1/stats/summary") {
       const cache = typeof caches !== "undefined" ? caches.default : null;
-      const cacheKey = new Request("https://releases.getwick.dev/v1/stats/summary?v=5");
+      const cacheKey = new Request("https://releases.getwick.dev/v1/stats/summary?v=6");
       if (cache) {
         try {
           const hit = await cache.match(cacheKey);
