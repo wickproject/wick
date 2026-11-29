@@ -89,6 +89,11 @@ pub fn set_mode(mode: &'static str) {
     let _ = MODE.set(mode);
 }
 
+/// True inside `wick serve --mcp`, where stdout is the JSON-RPC channel.
+pub fn is_mcp() -> bool {
+    MODE.get().copied() == Some("mcp")
+}
+
 /// Run `fut` with `tool` attributed to every fetch event it reports.
 pub async fn with_tool<F: std::future::Future>(tool: &'static str, fut: F) -> F::Output {
     CURRENT_TOOL.scope(tool, fut).await
