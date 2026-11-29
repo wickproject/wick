@@ -17,6 +17,17 @@ macro_rules! say {
 /// Previously called "pro activate" — kept under the pro subcommand
 /// for backward compatibility, but Wick is fully open source now.
 pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
+    // Linux: blocking work (download, tar, ldd) off the async runtime, under
+    // a lock so concurrent installs (in this process or another) don't race.
+    #[cfg(target_os = "linux")]
+    {
+        let ref_name = format!("v{}", env!("CARGO_PKG_VERSION"));
+        return tokio::task::spawn_blocking(move || linux::install(&ref_name))
+            .await
+            .map_err(|e| anyhow::anyhow!("CEF install task failed: {e}"))?;
+    }
+
+    #[allow(unreachable_code)]
     if crate::cef::is_available() {
         say!("CEF renderer already installed.");
         return Ok(());
@@ -49,125 +60,156 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        linux::install(&ref_name)?;
-    }
-
+    let _ = &ref_name;
     Ok(())
 }
 
 /// Linux: the release ships a prebuilt bundle (rust/cef/package-linux.sh:
 /// CEF runtime + wick-renderer + wick-helper, built on glibc 2.31), which
 /// unpacks into <wick-home>/cef without root. CEF's own system libraries
-/// (nss, gtk-adjacent X11 libs, alsa...) come from the distro, so after
-/// installing we list any that are missing and how to get them.
+/// (nss, X11 client libs, alsa...) come from the distro: when any are
+/// missing the install fails with the command that installs them.
 #[cfg(target_os = "linux")]
 mod linux {
     use anyhow::{bail, Context, Result};
-    use std::path::Path;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+    use std::sync::Mutex;
 
-    fn quiet(cmd: &mut Command) -> &mut Command {
-        cmd.stdin(Stdio::null()).stdout(Stdio::from(std::io::stderr()))
-    }
+    static IN_PROCESS: Mutex<()> = Mutex::new(());
 
     pub fn install(ref_name: &str) -> Result<()> {
+        let _guard = IN_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+        let home = crate::analytics::wick_home();
+        std::fs::create_dir_all(&home)?;
+        // Held for the whole install; another wick process waits here.
+        let lock = std::fs::File::create(home.join("cef.lock"))?;
+        lock.lock().context("locking the CEF install")?;
+        if crate::cef::is_available() {
+            say!("CEF renderer already installed.");
+            return check_libs();
+        }
         let arch = match std::env::consts::ARCH {
             "x86_64" => "amd64",
             other => bail!(
                 "no prebuilt CEF renderer for Linux {other}; build one with rust/cef/build-linux.sh"
             ),
         };
+        // Leftovers from installs that were interrupted (Ctrl-C, SIGKILL).
+        for entry in std::fs::read_dir(&home)?.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".cef-download") || name.starts_with(".cef-old") {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
         let name = format!("wick-renderer-linux-{arch}.tar.gz");
         // WICK_CEF_DOWNLOAD_BASE overrides the release URL (tests).
         let base = std::env::var("WICK_CEF_DOWNLOAD_BASE").unwrap_or_else(|_| {
             format!("https://github.com/wickproject/wick/releases/download/{ref_name}")
         });
-        let home = crate::analytics::wick_home();
-        std::fs::create_dir_all(&home)?;
-        let tmp = home.join(format!(".cef-download-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = home.join(".cef-download");
         std::fs::create_dir_all(&tmp)?;
         let result = fetch_and_unpack(&base, &name, &tmp, &home);
         let _ = std::fs::remove_dir_all(&tmp);
         result?;
         say!("CEF renderer installed in {}.", home.join("cef").display());
-        report_missing_libs(&home.join("cef").join("libcef.so"));
-        Ok(())
+        check_libs()
+    }
+
+    fn client() -> Result<reqwest::blocking::Client> {
+        Ok(reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .timeout(None)
+            .user_agent(concat!("wick/", env!("CARGO_PKG_VERSION")))
+            .build()?)
     }
 
     fn fetch_and_unpack(base: &str, name: &str, tmp: &Path, home: &Path) -> Result<()> {
-        let tarball = tmp.join(name);
-        say!("Downloading the CEF renderer (~130 MB)...");
-        let ok = quiet(Command::new("curl").args(["-fL", "--progress-bar", "-o"]).arg(&tarball)
-            .arg(format!("{base}/{name}")))
-            .status()
-            .context("running curl")?
-            .success();
-        if !ok {
-            bail!("downloading {base}/{name} failed");
+        let client = client()?;
+        let want = client
+            .get(format!("{base}/{name}.sha256"))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.text())
+            .with_context(|| format!("downloading {base}/{name}.sha256"))?;
+        let want = want.split_whitespace().next().unwrap_or("").to_string();
+        if want.len() != 64 {
+            bail!("{name}.sha256 is not a SHA-256 checksum");
         }
-        let want = Command::new("curl")
-            .args(["-fsSL", &format!("{base}/{name}.sha256")])
-            .stdin(Stdio::null())
-            .output()
-            .context("running curl")?;
-        let want = String::from_utf8_lossy(&want.stdout).split_whitespace().next().unwrap_or("").to_string();
+        say!("Downloading the CEF renderer (~130 MB)...");
+        let tarball = tmp.join(name);
+        let mut resp = client
+            .get(format!("{base}/{name}"))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .with_context(|| format!("downloading {base}/{name}"))?;
+        let mut file = std::fs::File::create(&tarball)?;
+        std::io::copy(&mut resp, &mut file).with_context(|| format!("downloading {base}/{name}"))?;
+        file.flush()?;
         let got = Command::new("sha256sum").arg(&tarball).stdin(Stdio::null()).output()
             .context("running sha256sum")?;
         let got = String::from_utf8_lossy(&got.stdout).split_whitespace().next().unwrap_or("").to_string();
-        if want.len() != 64 || got != want {
-            bail!("checksum mismatch for {name} (expected {want:?}, got {got:?})");
+        if got != want {
+            bail!("checksum mismatch for {name} (expected {want}, got {got:?})");
         }
-        let ok = quiet(Command::new("tar").arg("xzf").arg(&tarball).arg("-C").arg(tmp))
+        let ok = Command::new("tar").arg("xzf").arg(&tarball).arg("-C").arg(tmp)
+            .stdin(Stdio::null()).stdout(Stdio::null())
             .status()
             .context("running tar")?
             .success();
         if !ok || !tmp.join("cef").join("wick-renderer").is_file() {
             bail!("{name} did not unpack to a cef/ directory with wick-renderer");
         }
-        // Swap the new directory in; an older install moves aside first.
+        // Swap the new directory in. Only reached when no working renderer
+        // was found, so anything at dest is a broken earlier install.
         let dest = home.join("cef");
-        let old = home.join(format!(".cef-old-{}", std::process::id()));
+        let old = home.join(".cef-old");
         if dest.exists() {
             std::fs::rename(&dest, &old)?;
         }
-        std::fs::rename(tmp.join("cef"), &dest)?;
+        if let Err(e) = std::fs::rename(tmp.join("cef"), &dest) {
+            if old.exists() {
+                let _ = std::fs::rename(&old, &dest);
+            }
+            return Err(e).context("moving the CEF renderer into place");
+        }
         let _ = std::fs::remove_dir_all(&old);
         Ok(())
     }
 
-    /// Package names for each library libcef.so needs: Debian/Ubuntu
-    /// candidates in order (Ubuntu 24.04 renamed some with a t64 suffix),
+    /// Package names for each library libcef.so needs: Debian/Ubuntu names
+    /// before and after the 64-bit time_t rename (Ubuntu 24.04, Debian 13),
     /// then the Fedora/RHEL name.
-    const PACKAGES: &[(&str, &[&str], &str)] = &[
-        ("libglib-2.0.so.0", &["libglib2.0-0t64", "libglib2.0-0"], "glib2"),
-        ("libgobject-2.0.so.0", &["libglib2.0-0t64", "libglib2.0-0"], "glib2"),
-        ("libgio-2.0.so.0", &["libglib2.0-0t64", "libglib2.0-0"], "glib2"),
-        ("libnspr4.so", &["libnspr4"], "nspr"),
-        ("libnss3.so", &["libnss3"], "nss"),
-        ("libnssutil3.so", &["libnss3"], "nss-util"),
-        ("libsmime3.so", &["libnss3"], "nss"),
-        ("libdbus-1.so.3", &["libdbus-1-3"], "dbus-libs"),
-        ("libatk-1.0.so.0", &["libatk1.0-0t64", "libatk1.0-0"], "atk"),
-        ("libatk-bridge-2.0.so.0", &["libatk-bridge2.0-0t64", "libatk-bridge2.0-0"], "at-spi2-atk"),
-        ("libatspi.so.0", &["libatspi2.0-0t64", "libatspi2.0-0"], "at-spi2-core"),
-        ("libcups.so.2", &["libcups2t64", "libcups2"], "cups-libs"),
-        ("libX11.so.6", &["libx11-6"], "libX11"),
-        ("libXcomposite.so.1", &["libxcomposite1"], "libXcomposite"),
-        ("libXdamage.so.1", &["libxdamage1"], "libXdamage"),
-        ("libXext.so.6", &["libxext6"], "libXext"),
-        ("libXfixes.so.3", &["libxfixes3"], "libXfixes"),
-        ("libXrandr.so.2", &["libxrandr2"], "libXrandr"),
-        ("libxcb.so.1", &["libxcb1"], "libxcb"),
-        ("libxkbcommon.so.0", &["libxkbcommon0"], "libxkbcommon"),
-        ("libgbm.so.1", &["libgbm1"], "mesa-libgbm"),
-        ("libexpat.so.1", &["libexpat1"], "expat"),
-        ("libcairo.so.2", &["libcairo2"], "cairo"),
-        ("libpango-1.0.so.0", &["libpango-1.0-0"], "pango"),
-        ("libudev.so.1", &["libudev1"], "systemd-libs"),
-        ("libasound.so.2", &["libasound2t64", "libasound2"], "alsa-lib"),
+    const PACKAGES: &[(&str, &str, &str, &str)] = &[
+        ("libglib-2.0.so.0", "libglib2.0-0", "libglib2.0-0t64", "glib2"),
+        ("libgobject-2.0.so.0", "libglib2.0-0", "libglib2.0-0t64", "glib2"),
+        ("libgio-2.0.so.0", "libglib2.0-0", "libglib2.0-0t64", "glib2"),
+        ("libnspr4.so", "libnspr4", "libnspr4", "nspr"),
+        ("libnss3.so", "libnss3", "libnss3", "nss"),
+        ("libnssutil3.so", "libnss3", "libnss3", "nss-util"),
+        ("libsmime3.so", "libnss3", "libnss3", "nss"),
+        ("libdbus-1.so.3", "libdbus-1-3", "libdbus-1-3", "dbus-libs"),
+        ("libatk-1.0.so.0", "libatk1.0-0", "libatk1.0-0t64", "atk"),
+        ("libatk-bridge-2.0.so.0", "libatk-bridge2.0-0", "libatk-bridge2.0-0t64", "at-spi2-atk"),
+        ("libatspi.so.0", "libatspi2.0-0", "libatspi2.0-0t64", "at-spi2-core"),
+        ("libcups.so.2", "libcups2", "libcups2t64", "cups-libs"),
+        ("libdrm.so.2", "libdrm2", "libdrm2", "libdrm"),
+        ("libX11.so.6", "libx11-6", "libx11-6", "libX11"),
+        ("libXcomposite.so.1", "libxcomposite1", "libxcomposite1", "libXcomposite"),
+        ("libXdamage.so.1", "libxdamage1", "libxdamage1", "libXdamage"),
+        ("libXext.so.6", "libxext6", "libxext6", "libXext"),
+        ("libXfixes.so.3", "libxfixes3", "libxfixes3", "libXfixes"),
+        ("libXrandr.so.2", "libxrandr2", "libxrandr2", "libXrandr"),
+        ("libxcb.so.1", "libxcb1", "libxcb1", "libxcb"),
+        ("libxkbcommon.so.0", "libxkbcommon0", "libxkbcommon0", "libxkbcommon"),
+        ("libgbm.so.1", "libgbm1", "libgbm1", "mesa-libgbm"),
+        ("libexpat.so.1", "libexpat1", "libexpat1", "expat"),
+        ("libcairo.so.2", "libcairo2", "libcairo2", "cairo"),
+        ("libpango-1.0.so.0", "libpango-1.0-0", "libpango-1.0-0", "pango"),
+        ("libudev.so.1", "libudev1", "libudev1", "systemd-libs"),
+        ("libasound.so.2", "libasound2", "libasound2t64", "alsa-lib"),
     ];
 
     fn has(cmd: &str) -> bool {
@@ -175,20 +217,50 @@ mod linux {
             .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
     }
 
-    /// The first candidate apt knows a real (non-virtual) package for.
-    fn apt_pick<'a>(candidates: &[&'a str]) -> &'a str {
-        for c in candidates {
+    /// Ubuntu 24.04+ and Debian 13+ use the t64 package names.
+    fn t64_era() -> bool {
+        let Ok(os) = std::fs::read_to_string("/etc/os-release") else { return false };
+        let field = |k: &str| {
+            os.lines()
+                .find_map(|l| l.strip_prefix(&format!("{k}=")))
+                .map(|v| v.trim_matches('"').to_string())
+                .unwrap_or_default()
+        };
+        let major = field("VERSION_ID").split('.').next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        match field("ID").as_str() {
+            "ubuntu" => major >= 24,
+            "debian" => major >= 13,
+            _ => false,
+        }
+    }
+
+    /// The apt name: whichever apt knows as a real package, falling back to
+    /// the release's naming when the package lists are empty.
+    fn apt_pick(old: &str, new: &str) -> String {
+        if old == new {
+            return old.to_string();
+        }
+        for c in [new, old] {
             let out = Command::new("apt-cache").args(["show", "--no-all-versions", c])
                 .stdin(Stdio::null()).stderr(Stdio::null()).output();
             if out.is_ok_and(|o| o.status.success() && !o.stdout.is_empty()) {
-                return c;
+                return c.to_string();
             }
         }
-        candidates[candidates.len() - 1]
+        if t64_era() { new } else { old }.to_string()
     }
 
-    fn report_missing_libs(libcef: &Path) {
-        let Ok(out) = Command::new("ldd").arg(libcef).stdin(Stdio::null()).output() else { return };
+    fn libcef() -> Option<PathBuf> {
+        crate::cef::renderer_dir().map(|d| d.join("libcef.so"))
+    }
+
+    /// Fails, after saying what to install, when libcef.so's system
+    /// libraries aren't all present.
+    pub fn check_libs() -> Result<()> {
+        let Some(libcef) = libcef() else { return Ok(()) };
+        let Ok(out) = Command::new("ldd").arg(&libcef).stdin(Stdio::null()).output() else {
+            return Ok(());
+        };
         let mut missing: Vec<String> = String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter(|l| l.contains("not found"))
@@ -197,7 +269,7 @@ mod linux {
         missing.sort();
         missing.dedup();
         if missing.is_empty() {
-            return;
+            return Ok(());
         }
         say!("CEF needs these system libraries, which are missing: {}", missing.join(" "));
         let apt = has("apt-get");
@@ -205,21 +277,25 @@ mod linux {
         let mut pkgs: Vec<String> = Vec::new();
         let mut unknown: Vec<String> = Vec::new();
         for lib in &missing {
-            match PACKAGES.iter().find(|(l, _, _)| l == lib) {
-                Some((_, debs, _)) if apt => pkgs.push(apt_pick(debs).to_string()),
-                Some((_, _, rpm)) if dnf => pkgs.push(rpm.to_string()),
+            match PACKAGES.iter().find(|(l, ..)| l == lib) {
+                Some((_, old, new, _)) if apt => pkgs.push(apt_pick(old, new)),
+                Some((_, _, _, rpm)) if dnf => pkgs.push(rpm.to_string()),
                 _ => unknown.push(lib.clone()),
             }
         }
         pkgs.sort();
         pkgs.dedup();
         if !pkgs.is_empty() {
-            let tool = if apt { "apt-get install -y" } else { "dnf install -y" };
-            say!("Install them with:\n  sudo {tool} {}", pkgs.join(" "));
+            if apt {
+                say!("Install them with:\n  sudo apt-get update && sudo apt-get install -y {}", pkgs.join(" "));
+            } else {
+                say!("Install them with:\n  sudo dnf install -y {}", pkgs.join(" "));
+            }
         }
         if !unknown.is_empty() {
             say!("Install the packages that provide: {}", unknown.join(" "));
         }
+        bail!("the CEF renderer can't start until those libraries are installed")
     }
 }
 
@@ -228,6 +304,8 @@ pub async fn status() -> Result<()> {
     if crate::cef::is_available() {
         println!("Wick: unified open source (MIT)");
         println!("CEF renderer: installed");
+        #[cfg(target_os = "linux")]
+        let _ = linux::check_libs();
     } else {
         println!("Wick: unified open source (MIT)");
         println!("CEF renderer: not installed");

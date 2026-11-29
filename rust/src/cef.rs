@@ -146,8 +146,7 @@ fn ensure_daemon(use_residential: bool) -> Result<()> {
     // CEF fails to initialize, while with no DISPLAY it runs headless.
     #[cfg(target_os = "linux")]
     if std::env::var("DISPLAY").is_err() {
-        let lock = std::path::Path::new("/tmp/.X99-lock");
-        if !lock.exists() {
+        if !xvfb_running() {
             let spawned = std::process::Command::new("Xvfb")
                 .args([":99", "-screen", "0", "1920x1080x24"])
                 .stdout(Stdio::null())
@@ -158,7 +157,7 @@ fn ensure_daemon(use_residential: bool) -> Result<()> {
                 std::thread::sleep(Duration::from_secs(1));
             }
         }
-        if lock.exists() {
+        if xvfb_running() {
             cmd.env("DISPLAY", ":99");
         }
     }
@@ -171,9 +170,7 @@ fn ensure_daemon(use_residential: bool) -> Result<()> {
             #[cfg(target_os = "linux")]
             {
                 let mut parts = Vec::new();
-                if std::env::var("DISPLAY").is_ok()
-                    || std::path::Path::new("/tmp/.X99-lock").exists()
-                {
+                if std::env::var("DISPLAY").is_ok() || xvfb_running() {
                     if let Some(multiarch) = linux_multiarch_lib_dir() {
                         parts.push(multiarch.display().to_string());
                     }
@@ -231,6 +228,22 @@ pub fn is_available() -> bool {
     find_renderer().is_ok()
 }
 
+/// The directory holding the renderer that would be used, if any.
+#[allow(dead_code)]
+pub fn renderer_dir() -> Option<PathBuf> {
+    find_renderer().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+/// True when an X server owns display :99 (the lock file's pid is alive).
+/// A lock left behind by a crashed Xvfb doesn't count.
+#[cfg(target_os = "linux")]
+fn xvfb_running() -> bool {
+    std::fs::read_to_string("/tmp/.X99-lock")
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists())
+}
+
 fn find_renderer() -> Result<PathBuf> {
     let locations = [
         std::env::current_exe().ok().and_then(|p| {
@@ -241,15 +254,14 @@ fn find_renderer() -> Result<PathBuf> {
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("wick-renderer"))),
         Some(PathBuf::from("/opt/wick/wick-renderer")),
-        std::env::var_os("HOME").map(|h| {
-            PathBuf::from(h).join(".wick").join("cef").join("wick-renderer")
-        }),
-        std::env::var_os("HOME").map(|h| {
-            PathBuf::from(h)
-                .join(".wick")
+        // Where `wick install cef` puts it (the same wick home as the rest
+        // of Wick's state, including when HOME is unset).
+        Some(crate::analytics::wick_home().join("cef").join("wick-renderer")),
+        Some(
+            crate::analytics::wick_home()
                 .join("cef")
-                .join("wick-renderer.app/Contents/MacOS/wick-renderer")
-        }),
+                .join("wick-renderer.app/Contents/MacOS/wick-renderer"),
+        ),
     ];
 
     for loc in locations.iter().flatten() {

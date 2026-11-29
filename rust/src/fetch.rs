@@ -597,10 +597,17 @@ async fn attempt_cef_install() -> bool {
         USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
         return false;
     }
-    eprintln!("Installing CEF renderer (~200MB, one-time)...");
-    let installed = crate::pro::activate(None).await.is_ok();
+    let installed = match crate::pro::activate(None).await {
+        Ok(()) => crate::cef::is_available(),
+        Err(e) => {
+            eprintln!("CEF install failed: {e}");
+            false
+        }
+    };
     if !installed {
-        eprintln!("CEF install failed. Continuing with Cronet-only fetch.");
+        eprintln!("Continuing with Cronet-only fetch.");
+        // Don't download it again on every fetch in this process.
+        USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
     }
     installed
 }

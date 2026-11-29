@@ -11,8 +11,11 @@ out=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")"
 bash build-linux.sh >/dev/null
 
-dirs=(cef_binary_*_linux64_minimal)
-CEF_DIR=${dirs[0]}
+# The exact CEF build-linux.sh compiled against (an older SDK directory may
+# also be lying around).
+CEF_VERSION=$(sed -n 's/^CEF_VERSION="\(.*\)"$/\1/p' build-linux.sh)
+CEF_DIR="cef_binary_${CEF_VERSION}_linux64_minimal"
+[ -d "$CEF_DIR" ] || { echo "missing $CEF_DIR" >&2; exit 1; }
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/cef"
