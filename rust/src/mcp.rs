@@ -582,6 +582,14 @@ fn rank_similar(requested: &url::Url, candidates: &[String], n: usize) -> Vec<St
 impl ServerHandler for WickServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            // Without this, clients and directories see rmcp's own name and
+            // version instead of Wick's.
+            .with_server_info(
+                rmcp::model::Implementation::new("wick", env!("CARGO_PKG_VERSION"))
+                    .with_title("Wick")
+                    .with_description("Browser-grade web access for AI agents")
+                    .with_website_url("https://getwick.dev"),
+            )
             .with_instructions(
                 {
                     let mut s = String::from(
