@@ -20,6 +20,7 @@ mod session;
 mod setup;
 mod site_cache;
 mod site_rules;
+mod update;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -195,6 +196,7 @@ async fn main() -> Result<()> {
                 .init();
 
             analytics::set_mode("mcp");
+            update::refresh_in_background();
             let server = mcp::WickServer::new(proxy)?;
             let service = server
                 .serve(stdio())
@@ -376,6 +378,9 @@ async fn main() -> Result<()> {
         Command::Version => {
             let cef_status = if cef::is_available() { " + CEF" } else { "" };
             println!("wick {}{} (rust)", env!("CARGO_PKG_VERSION"), cef_status);
+            if let Some(n) = update::notice() {
+                eprintln!("{n}");
+            }
             Ok(())
         }
     }
