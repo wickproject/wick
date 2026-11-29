@@ -7,9 +7,9 @@ on:
 # One release run per tag at a time: a run for a moved tag must not overlap
 # the previous run's publish. (Not one group for all tags: GitHub keeps one
 # pending run per group and cancels the others, so tags pushed together
-# would drop releases.) Runs for different tags can overlap, so which of
-# them is GitHub Latest and npm latest is decided from the repo's tags, not
-# from whichever published first.
+# would drop releases.) Runs for different tags pushed together can
+# overlap; each decides Latest from what is already released, so in that
+# rare case check releases/latest and npm's latest afterwards.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -225,9 +225,9 @@ jobs:
             gh release upload "$TAG_NAME" "${missing[@]}"
           fi
           if [ "$(jq -r .isDraft <<<"$view")" = true ]; then
-            # Mark it Latest only if it is the highest release tag, so a
-            # backport to an older line doesn't take over releases/latest.
-            tags=$(release_tags)
+            # Mark it Latest only if it is above every published release, so
+            # a backport to an older line doesn't take over releases/latest.
+            tags=$(released_tags)
             latest=false
             is_highest_release "$TAG_NAME" "$tags" && latest=true
             is_pre=false
@@ -298,6 +298,8 @@ jobs:
       - name: Publish to npm (trusted publishing)
         working-directory: npm
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           # Trusted publishing needs npm >= 11.5.1; pinned, since this step
@@ -312,15 +314,19 @@ jobs:
             exit 0
           fi
           # npm's `latest` tag only moves forward: a prerelease publishes
-          # under `next`, and anything but the highest release tag (a
-          # backport) under `legacy`, so `npx wick-mcp` never goes backwards.
-          # Same rule as GitHub Latest in the release job.
-          tags=$(release_tags)
+          # under `next`, and a version not above both every published
+          # GitHub release and npm's current latest (a backport) under
+          # `legacy`, so `npx wick-mcp` never goes backwards. Failing to
+          # read either stops the step rather than guessing.
           npm_tag=legacy
           if [[ "$V" == *-* ]]; then
             npm_tag=next
-          elif is_highest_release "$TAG_NAME" "$tags"; then
-            npm_tag=latest
+          else
+            tags=$(released_tags)
+            current=$(npm_view_field "" dist-tags.latest)
+            if is_highest_release "$TAG_NAME" "$tags${current:+$'\n'v$current}"; then
+              npm_tag=latest
+            fi
           fi
           echo "publishing $V with dist-tag $npm_tag"
           # stderr goes to a file first and is always shown, so npm's
@@ -362,6 +368,12 @@ jobs:
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
+          # The registry ranks versions by semver, so a prerelease would
+          # become its latest; those stay on npm's `next` tag only.
+          if [[ "$TAG_NAME" == *-* ]]; then
+            echo "$TAG_NAME is a prerelease; not publishing it to the MCP registry."
+            exit 0
+          fi
           # The MCP registry checks wick-mcp@VERSION's mcpName on npm. npm
           # processes a new publish asynchronously ("Your package is being
           # processed"); for 0.13.1 that took over 5 minutes, so wait up to
@@ -392,12 +404,6 @@ jobs:
           elif [ "$code" != 404 ]; then
             echo "MCP registry lookup failed: HTTP $code"
             exit 1
-          fi
-          # The registry ranks versions by semver, so a prerelease would
-          # become its latest; those stay on npm's `next` tag only.
-          if [[ "$TAG_NAME" == *-* ]]; then
-            echo "$TAG_NAME is a prerelease; not publishing it to the MCP registry."
-            exit 0
           fi
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish

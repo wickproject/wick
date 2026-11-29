@@ -8,10 +8,12 @@ PKG="${PKG:-wick-mcp}"
 NPM_TRANSIENT_RE="${NPM_TRANSIENT_RE:-E429|E5[0-9][0-9]|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ERR_SOCKET_TIMEOUT}"
 RETRY_SLEEP="${RETRY_SLEEP:-15}"
 
-# Prints `npm view $PKG@$1 $2` (empty if the version doesn't exist: npm
-# says E404), retrying transient errors. Fails on any other error.
+# Prints `npm view $PKG@$1 $2` (or of $PKG itself when $1 is empty; empty
+# if it doesn't exist: npm says E404), retrying transient errors. Fails on
+# any other error.
 npm_view_field() {
-  local version=$1 field=$2 out attempt spec="$PKG@$1"
+  local version=$1 field=$2 out attempt spec="$PKG"
+  [ -n "$version" ] && spec="$PKG@$version"
   for attempt in 1 2 3 4; do
     if out=$(npm view "$spec" "$field" 2>npm-view.err); then
       printf '%s' "$out"
@@ -116,19 +118,20 @@ verify_published() {
   echo "$PKG@$version on npm matches this release's checksums."
 }
 
-# Prints the repo's v* tags, one per line. Fails if they can't be listed.
-release_tags() {
-  local out
-  out=$(git ls-remote --tags --refs origin 'v*') || return 1
-  # shellcheck disable=SC2001 # a per-line edit
-  sed 's#.*refs/tags/##' <<<"$out"
+# Prints the tags of the repo's published (non-draft) GitHub releases that
+# aren't prereleases, one per line ($GH_REPO or the current repo). Fails if
+# they can't be listed. Only shipped releases count: a tag whose run failed
+# must not outrank the hotfix shipped instead.
+released_tags() {
+  gh release list --exclude-drafts --limit 200 --json tagName,isPrerelease \
+    --jq '.[] | select(.isPrerelease | not) | .tagName'
 }
 
-# True if tag $1 is the highest release among the tags in $2 (one per line)
-# and itself. Prereleases (tags with "-") are never highest, and are left
-# out of the comparison: sort -V puts v1.0.0-rc1 after v1.0.0.
+# True if tag $1 is a final release (vX.Y.Z) at or above every vX.Y.Z tag
+# in $2 (one per line). Anything else in $2 (prereleases, which sort -V
+# puts after their final, or stray tags like "vnext") is ignored.
 is_highest_release() {
-  local tag=$1 tags=$2
-  [[ "$tag" == *-* ]] && return 1
-  [ "$(printf '%s\n%s\n' "$tags" "$tag" | grep -v -- - | sed '/^$/d' | sort -V | tail -1)" = "$tag" ]
+  local tag=$1 tags=$2 re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+  [[ "$tag" =~ $re ]] || return 1
+  [ "$(printf '%s\n%s\n' "$tags" "$tag" | grep -E "$re" | sort -V | tail -1)" = "$tag" ]
 }

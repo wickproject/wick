@@ -64,6 +64,14 @@ check "final release beats a higher rc"    yes "$(hr v0.13.2 $'v0.13.1\nv0.14.0-
 check "prerelease is never highest"        no  "$(hr v0.15.0-rc1 "$tags")"
 check "re-run of the current highest"      yes "$(hr v0.13.1 "$tags")"
 check "first release"                      yes "$(hr v0.1.0 "")"
+check "stray non-version tags are ignored" yes "$(hr v0.13.2 $'v0.13.1\nvnext\nv2\nvtest')"
+check "non-version tag is never highest"   no  "$(hr vnext "$tags")"
+check "below npm latest is not highest"    no  "$(hr v0.13.2 $'v0.13.1\nv0.14.0')"
+
+CMD='npm_view_field "" dist-tags.latest'
+run "0 0.13.1 | ";            check "package-level field"          "0 0.13.1" "$rc $out"
+run "1  | npm error code E404"; check "package-level E404 is empty"  "0 " "$rc $out"
+run "1  | npm error code E401"; check "package-level hard error fails" "1 " "$rc $out"
 
 export UNPUBLISH_RECHECK=0
 CMD='was_unpublished 1.0.0'
