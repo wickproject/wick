@@ -40,8 +40,8 @@ fi
 
 ARCH=$(uname -m)
 case "$ARCH" in
-    x86_64)  CRONET_ARCH="linux-amd64" ;;
-    aarch64) CRONET_ARCH="linux-arm64" ;;
+    x86_64)  CRONET_ARCH="linux-amd64"; LIB_DIR="linux_amd64" ;;
+    aarch64) CRONET_ARCH="linux-arm64"; LIB_DIR="linux_arm64" ;;
     *) red "Unsupported architecture: $ARCH"; exit 1 ;;
 esac
 
@@ -80,7 +80,7 @@ if [[ ! -f "$WICK_DIR/wick" ]]; then
             if command -v cargo &>/dev/null; then
                 cd /root/wick-pro/rust && cargo build --release --features cronet 2>&1 | tail -3
                 cp target/release/wick "$WICK_DIR/wick"
-                cp lib/linux_amd64/libcronet.so "$WICK_DIR/" 2>/dev/null || true
+                cp lib/${LIB_DIR}/libcronet.so "$WICK_DIR/" 2>/dev/null || true
                 strip "$WICK_DIR/wick" "$WICK_DIR/libcronet.so" 2>/dev/null || true
                 cd "$WICK_DIR"
             else
@@ -110,8 +110,8 @@ fi
 
 if [[ ! -f "$WICK_DIR/libcronet.so" ]]; then
     # Copy from repo if building from source
-    if [[ -f /root/wick-pro/rust/lib/linux_amd64/libcronet.so ]]; then
-        cp /root/wick-pro/rust/lib/linux_amd64/libcronet.so "$WICK_DIR/"
+    if [[ -f /root/wick-pro/rust/lib/${LIB_DIR}/libcronet.so ]]; then
+        cp /root/wick-pro/rust/lib/${LIB_DIR}/libcronet.so "$WICK_DIR/"
         echo "Copied Cronet from repo."
     else
         echo "  Note: libcronet.so not found. Will use reqwest fallback (works but detectable TLS)."

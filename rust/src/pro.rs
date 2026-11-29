@@ -22,6 +22,16 @@ macro_rules! say {
     };
 }
 
+/// True where `wick install cef` has a renderer to install: macOS arm64 and
+/// Linux x64. Elsewhere (Linux arm64, Intel macOS) Wick runs Cronet-only
+/// unless a renderer was built by hand.
+pub fn cef_installable() -> bool {
+    matches!(
+        (std::env::consts::OS, std::env::consts::ARCH),
+        ("macos", "aarch64") | ("linux", "x86_64")
+    )
+}
+
 /// Install the CEF renderer (JS rendering + stealth patches).
 /// Previously called "pro activate" — kept under the pro subcommand
 /// for backward compatibility, but Wick is fully open source now.

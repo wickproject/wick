@@ -114,6 +114,18 @@ jobs:
           cp rust/lib/linux_arm64/libcronet.so rust/target/debug/
           rust/target/debug/wick version
 
+  npm-launcher-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: npm launcher tests (linux-arm64)
+        run: node npm/test/launcher.test.mjs
+
   test:
     runs-on: ubuntu-latest
     steps:
