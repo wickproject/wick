@@ -48,7 +48,7 @@ pub fn refresh_in_background() {
             }
             match fetch_latest() {
                 Some(v) => {
-                    let tmp = path.with_extension("tmp");
+                    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
                     if std::fs::write(&tmp, format!("{v}\n")).is_ok() {
                         let _ = std::fs::rename(&tmp, &path);
                     }

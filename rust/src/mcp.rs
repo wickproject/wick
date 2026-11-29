@@ -170,7 +170,11 @@ impl WickServer {
         .map_err(|e| McpError::internal_error(format!("fetch failed: {}", e), None))?;
 
         let mut content = result.content;
-        if result.status_code == 404 {
+        // raw.githubusercontent.com has no directory listings to suggest
+        // from (fetch already points to the other branch when it can).
+        let raw_github = url::Url::parse(&input.url)
+            .is_ok_and(|u| u.host_str() == Some("raw.githubusercontent.com"));
+        if result.status_code == 404 && !raw_github {
             if let Some(hint) = suggest_urls(client, &input.url).await {
                 content.push_str(&hint);
             }
@@ -180,9 +184,11 @@ impl WickServer {
         // instructions. A separate item, so a JSON or script body stays
         // intact.
         static UPDATE_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if let Some(n) = crate::update::notice() {
-            if !UPDATE_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                parts.push(Content::text(format!("Note for the user: {n}")));
+        if !UPDATE_NOTED.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(n) = crate::update::notice() {
+                if !UPDATE_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    parts.push(Content::text(format!("Note for the user: {n}")));
+                }
             }
         }
         Ok(CallToolResult::success(parts))
