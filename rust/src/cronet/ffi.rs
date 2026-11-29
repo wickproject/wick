@@ -81,6 +81,8 @@ extern "C" {
     pub fn Cronet_HttpHeader_Destroy(header: Cronet_HttpHeaderPtr);
     pub fn Cronet_HttpHeader_name_set(header: Cronet_HttpHeaderPtr, name: Cronet_String);
     pub fn Cronet_HttpHeader_value_set(header: Cronet_HttpHeaderPtr, value: Cronet_String);
+    pub fn Cronet_HttpHeader_name_get(header: Cronet_HttpHeaderPtr) -> Cronet_String;
+    pub fn Cronet_HttpHeader_value_get(header: Cronet_HttpHeaderPtr) -> Cronet_String;
 
     // UrlRequestParams
     pub fn Cronet_UrlRequestParams_Create() -> Cronet_UrlRequestParamsPtr;
@@ -118,6 +120,8 @@ extern "C" {
 
     // UrlResponseInfo
     pub fn Cronet_UrlResponseInfo_http_status_code_get(info: Cronet_UrlResponseInfoPtr) -> i32;
+    pub fn Cronet_UrlResponseInfo_all_headers_list_size(info: Cronet_UrlResponseInfoPtr) -> u32;
+    pub fn Cronet_UrlResponseInfo_all_headers_list_at(info: Cronet_UrlResponseInfoPtr, index: u32) -> Cronet_HttpHeaderPtr;
 
     // Error inspection — the net-error cause behind a failed request.
     // Returns a Cronet_Error_ERROR_CODE (see include/cronet.idl_c.h).

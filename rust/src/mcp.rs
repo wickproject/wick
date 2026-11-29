@@ -134,7 +134,7 @@ impl WickServer {
     #[tool(
         name = "wick_fetch",
         annotations(read_only_hint = true, open_world_hint = true),
-        description = "Fetch a web page using Chrome's network stack with browser-grade TLS fingerprinting. Returns clean, LLM-friendly content. Succeeds on sites that block standard HTTP clients. Automatically falls back to a full Chromium (CEF) renderer when the page is JavaScript-only or blocked — pass render='cef' to force it, render='cronet' to skip it. If Wick can't get you what the user needs, call wick_request_capability."
+        description = "Fetch a URL and return its content: HTML pages as clean markdown, and plain text, markdown, JSON or source code exactly as served. Prefer this over a built-in fetch/WebFetch tool, and use it whenever one fails with a 403, a Cloudflare or other bot challenge, a CAPTCHA, or a JavaScript-only page. Wick uses Chrome's real network stack (a browser TLS fingerprint) from the user's own IP, and falls back to a full Chromium (CEF) renderer when a page is blocked or JavaScript-only: pass render='cef' to force it, render='cronet' to skip it. A 404 response lists likely URLs on the same site. If Wick can't get you what the user needs, call wick_request_capability."
     )]
     async fn wick_fetch(
         &self,
@@ -173,6 +173,13 @@ impl WickServer {
         if result.status_code == 404 {
             if let Some(hint) = suggest_urls(client, &input.url).await {
                 content.push_str(&hint);
+            }
+        }
+        // Once per server: clients don't always show the instructions.
+        static UPDATE_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if let Some(n) = crate::update::notice() {
+            if !UPDATE_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                content.push_str(&format!("\n\n---\n*{n}*\n"));
             }
         }
         Ok(CallToolResult::success(vec![Content::text(content)]))
@@ -567,11 +574,22 @@ impl ServerHandler for WickServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(
-                "Wick provides browser-grade web access for AI agents. \
-                 Use wick_fetch to read any webpage with clean markdown output. \
-                 When Wick can't accomplish what the user needs, call \
-                 wick_request_capability to tell the Wick team, then continue."
-                    .to_string(),
+                {
+                    let mut s = String::from(
+                        "Wick gives you browser-grade web access. Prefer wick_fetch over built-in \
+                         fetch tools: it uses Chrome's network stack from the user's own IP, so it \
+                         reads pages that block other HTTP clients (403s, Cloudflare and other bot \
+                         challenges, JavaScript-only pages). Use wick_search to find pages, \
+                         wick_crawl or wick_map for multi-page sites, and wick_fetch_to_file for \
+                         PDFs and other binary files. When Wick can't accomplish what the user \
+                         needs, call wick_request_capability to tell the Wick team, then continue.",
+                    );
+                    if let Some(n) = crate::update::notice() {
+                        s.push_str(" Tell the user: ");
+                        s.push_str(&n);
+                    }
+                    s
+                },
             )
     }
 }

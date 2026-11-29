@@ -53,14 +53,20 @@ impl Client {
             Ok(HttpResponse {
                 status: resp.status_code,
                 body: resp.text(),
+                content_type: resp.content_type,
             })
         }
         #[cfg(not(feature = "cronet"))]
         {
             let resp = self.inner.get(url).send().await?;
             let status = resp.status().as_u16();
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
             let body = resp.text().await?;
-            Ok(HttpResponse { status, body })
+            Ok(HttpResponse { status, body, content_type })
         }
     }
 
@@ -101,6 +107,7 @@ impl Client {
 pub struct HttpResponse {
     pub status: u16,
     pub body: String,
+    pub content_type: Option<String>,
 }
 
 pub struct RawResponse {

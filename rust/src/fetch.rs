@@ -218,6 +218,7 @@ pub async fn fetch(
     };
     let status = resp.status;
     let body = resp.body;
+    let content_type = resp.content_type;
 
     // CAPTCHA detection → auto-solve (BYO CapSolver key) or user-in-the-loop.
     if (status == 403 || status == 503) && is_challenge(&body) {
@@ -402,9 +403,43 @@ pub async fn fetch(
             host, strategy: "cronet-error", escalated_from,
             ok: false, status, timing_ms,
         });
+        // The most common miss on GitHub is guessing the default branch
+        // (main vs master). Try the other one before giving up.
+        if status == 404 {
+            if let Some(alt) = github_raw_other_branch(&parsed) {
+                if let Ok(r) = client.get(&alt).await {
+                    if r.status == 200 {
+                        return Ok(FetchResult {
+                            content: format!(
+                                "Note: {url} was not found (404); this is {alt}, the same path on the other default branch.\n\n{}",
+                                r.body
+                            ),
+                            title: None, url: alt, status_code: 200,
+                            timing_ms: start.elapsed().as_millis() as u64,
+                        });
+                    }
+                }
+            }
+        }
         return Ok(FetchResult {
             content: format!("HTTP {}: {}", status, body),
             title: None, url: url.to_string(), status_code: status, timing_ms,
+        });
+    }
+
+    // Plain text, markdown, JSON, source code, etc.: return it as served.
+    // Run through the HTML converter, a README or source file loses its
+    // newlines and gets every `#`, `*` and `_` backslash-escaped.
+    if is_plain_text(content_type.as_deref()) {
+        let timing_ms = start.elapsed().as_millis() as u64;
+        site_cache::record(host, "cronet", false, timing_ms);
+        analytics::report_fetch(FetchEvent {
+            host, strategy: "cronet", escalated_from,
+            ok: true, status, timing_ms,
+        });
+        return Ok(FetchResult {
+            content: body, title: None,
+            url: url.to_string(), status_code: status, timing_ms,
         });
     }
 
@@ -457,6 +492,53 @@ pub async fn fetch(
         content, title: extracted.title,
         url: url.to_string(), status_code: status, timing_ms,
     })
+}
+
+/// For a raw.githubusercontent.com/OWNER/REPO/BRANCH/PATH URL on branch
+/// `main` or `master`, the same URL on the other one.
+fn github_raw_other_branch(u: &url::Url) -> Option<String> {
+    if u.host_str()? != "raw.githubusercontent.com" {
+        return None;
+    }
+    let segs: Vec<&str> = u.path_segments()?.collect();
+    if segs.len() < 4 {
+        return None;
+    }
+    let other = match segs[2] {
+        "main" => "master",
+        "master" => "main",
+        _ => return None,
+    };
+    let mut alt = u.clone();
+    let mut new_segs = segs.clone();
+    new_segs[2] = other;
+    alt.set_path(&new_segs.join("/"));
+    Some(alt.to_string())
+}
+
+/// True for a Content-Type whose body is text to return verbatim rather
+/// than HTML to convert: any text/* except HTML, and JSON, XML (but not
+/// XHTML), YAML, TOML and scripts.
+fn is_plain_text(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else { return false };
+    let mime = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if mime == "text/html" || mime == "application/xhtml+xml" {
+        return false;
+    }
+    mime.starts_with("text/")
+        || mime.ends_with("+json")
+        || mime.ends_with("+xml")
+        || matches!(
+            mime.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/x-javascript"
+                | "application/yaml"
+                | "application/x-yaml"
+                | "application/toml"
+                | "application/x-sh"
+        )
 }
 
 /// Trailer appended to a Cronet response when we know CEF would have done
@@ -1055,6 +1137,35 @@ fn should_use_cef_first(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn github_raw_branch_swap() {
+        use super::github_raw_other_branch as alt;
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        assert_eq!(alt(&u("https://raw.githubusercontent.com/o/r/master/a/b.md")).as_deref(),
+                   Some("https://raw.githubusercontent.com/o/r/main/a/b.md"));
+        assert_eq!(alt(&u("https://raw.githubusercontent.com/o/r/main/x.rs?y=1")).as_deref(),
+                   Some("https://raw.githubusercontent.com/o/r/master/x.rs?y=1"));
+        assert_eq!(alt(&u("https://raw.githubusercontent.com/o/r/dev/x.rs")), None);
+        assert_eq!(alt(&u("https://raw.githubusercontent.com/o/r/main")), None);
+        assert_eq!(alt(&u("https://github.com/o/r/blob/main/x.rs")), None);
+    }
+
+    #[test]
+    fn plain_text_content_types() {
+        use super::is_plain_text;
+        for ct in [
+            "text/plain; charset=utf-8", "text/markdown", "TEXT/X-PYTHON", "text/csv",
+            "application/json", "application/ld+json", "application/xml", "application/rss+xml",
+            "application/x-yaml", "application/javascript",
+        ] {
+            assert!(is_plain_text(Some(ct)), "{ct}");
+        }
+        for ct in ["text/html; charset=utf-8", "Text/HTML", "application/xhtml+xml", "application/pdf", "image/png", ""] {
+            assert!(!is_plain_text(Some(ct)), "{ct}");
+        }
+        assert!(!is_plain_text(None));
+    }
+
     use super::*;
 
     #[test]

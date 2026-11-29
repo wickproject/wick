@@ -84,6 +84,7 @@ impl Engine {
             request: Mutex::new(std::ptr::null_mut()),
             callback: Mutex::new(std::ptr::null_mut()),
             final_url: Mutex::new(None),
+            content_type: Mutex::new(None),
         });
         let state_ptr = Box::into_raw(state) as *mut c_void;
 
@@ -160,6 +161,8 @@ pub struct Response {
     pub body: Vec<u8>,
     /// Where the last redirect pointed, if the request was redirected.
     pub final_url: Option<String>,
+    /// The final response's Content-Type header, if it sent one.
+    pub content_type: Option<String>,
 }
 
 impl Response {
@@ -178,6 +181,7 @@ struct RequestState {
     request: Mutex<ffi::Cronet_UrlRequestPtr>,
     callback: Mutex<ffi::Cronet_UrlRequestCallbackPtr>,
     final_url: Mutex<Option<String>>,
+    content_type: Mutex<Option<String>>,
 }
 
 fn get_state(callback: ffi::Cronet_UrlRequestCallbackPtr) -> &'static RequestState {
@@ -230,6 +234,7 @@ unsafe extern "C" fn on_response_started(
     let state = get_state(callback);
     let code = ffi::Cronet_UrlResponseInfo_http_status_code_get(info);
     state.status_code.store(code, std::sync::atomic::Ordering::SeqCst);
+    *state.content_type.lock().unwrap() = header_value(info, "content-type");
 
     // Start reading the response body
     let buffer = ffi::Cronet_Buffer_Create();
@@ -282,6 +287,7 @@ unsafe extern "C" fn on_succeeded(
     let code = state.status_code.load(std::sync::atomic::Ordering::SeqCst);
     let body = state.body.lock().unwrap().clone();
     let final_url = state.final_url.lock().unwrap().clone();
+    let content_type = state.content_type.lock().unwrap().clone();
 
     let boxed = finish_request(callback);
     complete(
@@ -290,8 +296,34 @@ unsafe extern "C" fn on_succeeded(
             status_code: code as u16,
             body,
             final_url,
+            content_type,
         }),
     );
+}
+
+/// The first response header named `name` (ASCII case-insensitive). The
+/// header objects belong to `info` and are only valid during the callback.
+unsafe fn header_value(info: ffi::Cronet_UrlResponseInfoPtr, name: &str) -> Option<String> {
+    if info.is_null() {
+        return None;
+    }
+    let n = ffi::Cronet_UrlResponseInfo_all_headers_list_size(info);
+    for i in 0..n {
+        let h = ffi::Cronet_UrlResponseInfo_all_headers_list_at(info, i);
+        if h.is_null() {
+            continue;
+        }
+        let k = ffi::Cronet_HttpHeader_name_get(h);
+        if k.is_null() || !std::ffi::CStr::from_ptr(k).to_bytes().eq_ignore_ascii_case(name.as_bytes()) {
+            continue;
+        }
+        let v = ffi::Cronet_HttpHeader_value_get(h);
+        if v.is_null() {
+            return None;
+        }
+        return Some(std::ffi::CStr::from_ptr(v).to_string_lossy().into_owned());
+    }
+    None
 }
 
 unsafe extern "C" fn on_failed(
