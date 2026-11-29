@@ -303,6 +303,9 @@ jobs:
       - name: Test the npm launcher
         run: node npm/test/launcher.test.mjs
 
+      - name: Test the release helpers
+        run: bash scripts/tests/test-release-npm.sh
+
       - name: Publish to npm (trusted publishing)
         working-directory: npm
         env:
