@@ -1201,7 +1201,8 @@ footer{padding:40px 40px;border-top:1px solid var(--line);}
 <pre>mkdir -p ~/.local/lib/wick ~/.local/bin
 curl -fsSL https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz \
   | tar xz -C ~/.local/lib/wick
-ln -sf ~/.local/lib/wick/wick ~/.local/bin/wick</pre>
+ln -sf ~/.local/lib/wick/wick ~/.local/bin/wick
+export PATH="$HOME/.local/bin:$PATH"   # if it isn't already</pre>
         </div></div>
         <div class="step"><div class="step-num">02</div><div>
           <h4>Configure</h4>
@@ -1216,7 +1217,7 @@ ln -sf ~/.local/lib/wick/wick ~/.local/bin/wick</pre>
       <div class="tab-pane" id="pane-npm">
         <div class="step"><div class="step-num">01</div><div>
           <h4>Install via npm</h4>
-          <p>Works anywhere Node.js does.</p>
+          <p>macOS arm64 and Linux x64 (glibc 2.31+).</p>
           <code class="inline">npm install -g wick-mcp</code>
         </div></div>
         <div class="step"><div class="step-num">02</div><div>

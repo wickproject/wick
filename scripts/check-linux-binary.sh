@@ -26,7 +26,7 @@ for f in "$@"; do
   # GLIBC_PRIVATE ties a binary to the exact glibc it was built on.
   odd=$(grep -v '^GLIBC_[0-9][0-9.]*$' <<<"$names" || true)
   if [ -n "$odd" ]; then
-    echo "$f requires glibc features newer than a plain version can express: $odd" >&2
+    echo "$f requires non-numeric glibc versions, which are not portable (GLIBC_PRIVATE ties it to the exact glibc it was built on): $odd" >&2
     fail=1
   fi
   need=$(grep '^GLIBC_[0-9]' <<<"$names" | sed 's/^GLIBC_//' | sort -V | tail -1 || true)
