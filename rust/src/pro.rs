@@ -4,19 +4,25 @@
 
 use anyhow::Result;
 
-// Progress goes to stderr: during `wick serve --mcp`, stdout is the
-// JSON-RPC channel.
+/// Prints to stdout from the CLI, but to stderr inside `wick serve --mcp`,
+/// where stdout is the JSON-RPC channel (an install can run mid-session
+/// via WICK_AUTO_INSTALL_CEF).
+macro_rules! say {
+    ($($arg:tt)*) => {
+        if crate::analytics::is_mcp() { eprintln!($($arg)*) } else { println!($($arg)*) }
+    };
+}
 
 /// Install the CEF renderer (JS rendering + stealth patches).
 /// Previously called "pro activate" — kept under the pro subcommand
 /// for backward compatibility, but Wick is fully open source now.
 pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
     if crate::cef::is_available() {
-        eprintln!("CEF renderer already installed.");
+        say!("CEF renderer already installed.");
         return Ok(());
     }
 
-    eprintln!("Installing CEF renderer (~200 MB download)...");
+    say!("Installing CEF renderer (~200 MB download)...");
 
     // Pin the install script + fetched source files to the same wick binary
     // version — avoids version skew between the binary, the installer, and
@@ -33,15 +39,14 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
         let status = std::process::Command::new("bash")
             .arg("-c")
             .arg(format!("curl -fsSL {} | WICK_VERSION={} bash", script_url, version))
-            // `wick serve --mcp` speaks JSON-RPC over stdin/stdout, and this
-            // can run mid-session (WICK_AUTO_INSTALL_CEF): keep the installer
-            // off both.
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::from(std::io::stderr()))
+            // In MCP mode stdin/stdout carry JSON-RPC: keep the installer
+            // off both. The CLI keeps its normal terminal output.
+            .stdin(if crate::analytics::is_mcp() { std::process::Stdio::null() } else { std::process::Stdio::inherit() })
+            .stdout(if crate::analytics::is_mcp() { std::process::Stdio::from(std::io::stderr()) } else { std::process::Stdio::inherit() })
             .status()?;
         if !status.success() {
-            eprintln!("Auto-install failed. Run manually:");
-            eprintln!("  curl -fsSL {} | WICK_VERSION={} bash", script_url, version);
+            say!("Auto-install failed. Run manually:");
+            say!("  curl -fsSL {} | WICK_VERSION={} bash", script_url, version);
         }
     }
 
@@ -51,8 +56,8 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
             "https://raw.githubusercontent.com/wickproject/wick/{}/scripts/install-cef-linux.sh",
             ref_name
         );
-        eprintln!("Run this to install the CEF renderer:");
-        eprintln!("  curl -fsSL {} | sudo WICK_VERSION={} -E bash", script_url, version);
+        say!("Run this to install the CEF renderer:");
+        say!("  curl -fsSL {} | sudo WICK_VERSION={} -E bash", script_url, version);
     }
 
     Ok(())
