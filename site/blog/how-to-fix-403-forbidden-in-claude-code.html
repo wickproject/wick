@@ -50,7 +50,7 @@
       "name": "How do I fix 403 Forbidden in Claude Code?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Install Wick: brew tap wickproject/wick && brew install wick && wick setup. Wick uses Chrome's actual network stack so anti-bot systems see a real browser fingerprint."
+        "text": "Install Wick: brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick && wick setup. Wick uses Chrome's actual network stack so anti-bot systems see a real browser fingerprint."
       }
     }
   ]
@@ -133,7 +133,7 @@ Agent: I'm sorry, I wasn't able to access that page.
 <h3>Install (30 seconds)</h3>
 
 <p><strong>macOS:</strong></p>
-<pre><code>brew tap wickproject/wick && brew install wick
+<pre><code>brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick
 wick setup</code></pre>
 
 <p><strong>npm (macOS arm64, Linux x64 with glibc 2.31+):</strong></p>
@@ -192,7 +192,7 @@ the NCAA tournament...</code></pre>
 <table>
 <thead><tr><th>Problem</th><th>Solution</th></tr></thead>
 <tbody>
-<tr><td>403 Forbidden</td><td>Install Wick: <code>brew install wick && wick setup</code></td></tr>
+<tr><td>403 Forbidden</td><td>Install Wick: <code>brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick && wick setup</code></td></tr>
 <tr><td>Claude uses built-in fetch</td><td>Add CLAUDE.md instructions (see above)</td></tr>
 <tr><td>JS-rendered pages blank</td><td><code>wick install cef</code> for JS rendering</td></tr>
 <tr><td>robots.txt blocking</td><td><code>wick fetch URL --no-robots</code></td></tr>
@@ -203,7 +203,7 @@ the NCAA tournament...</code></pre>
 <h2>Links</h2>
 
 <ul>
-<li><strong>Install:</strong> <code>brew tap wickproject/wick && brew install wick</code></li>
+<li><strong>Install:</strong> <code>brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick</code></li>
 <li><strong>Docs:</strong> <a href="https://getwick.dev/docs.html">getwick.dev/docs.html</a></li>
 <li><strong>GitHub:</strong> <a href="https://github.com/wickproject/wick">github.com/wickproject/wick</a></li>
 <li><strong>Pro:</strong> <a href="https://getwick.dev">getwick.dev</a> ($20/month for JS rendering + advanced anti-detection)</li>

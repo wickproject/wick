@@ -37,7 +37,7 @@ That's your 403. The website never saw your request. The anti-bot layer killed i
 
 **macOS:**
 ```bash
-brew tap wickproject/wick && brew install wick
+brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick
 wick setup
 ```
 
@@ -106,7 +106,7 @@ Run `wick install cef` once to install it (~200MB, MIT-licensed, all open source
 
 | Problem | Solution |
 |---|---|
-| 403 Forbidden | Install Wick: `brew install wick && wick setup` |
+| 403 Forbidden | Install Wick: `brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick && wick setup` |
 | Claude uses built-in fetch | Add CLAUDE.md instructions (see above) |
 | JS-rendered pages blank | `wick install cef` for JS rendering |
 | robots.txt blocking | `wick fetch URL --no-robots` |
@@ -114,7 +114,7 @@ Run `wick install cef` once to install it (~200MB, MIT-licensed, all open source
 
 ## Links
 
-- **Install:** `brew tap wickproject/wick && brew install wick`
+- **Install:** `brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick`
 - **Docs:** [getwick.dev/docs.html](https://getwick.dev/docs.html)
 - **GitHub:** [github.com/wickproject/wick](https://github.com/wickproject/wick)
 - **Pro:** [getwick.dev](https://getwick.dev) ($20/month for JS rendering + advanced anti-detection)

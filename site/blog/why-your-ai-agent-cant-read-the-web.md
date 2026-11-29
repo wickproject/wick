@@ -66,7 +66,7 @@ Same page. Same URL. Different tool.
 
 **macOS:**
 ```bash
-brew tap wickproject/wick && brew install wick
+brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick
 wick setup
 ```
 
@@ -120,7 +120,7 @@ All of this is free and open source (MIT). For teams in financial data, competit
 ## Try it now
 
 ```bash
-brew tap wickproject/wick && brew install wick && wick setup
+brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick && wick setup
 ```
 
 Then ask your agent to read a webpage. Any webpage.

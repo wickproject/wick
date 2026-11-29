@@ -34,7 +34,7 @@ bold()  { echo -e "\033[1m$*\033[0m"; }
 
 if [[ "$(uname)" != "Linux" ]]; then
     red "This installer is for Linux servers only."
-    echo "For macOS, use: brew tap wickproject/wick && brew install wick"
+    echo "For macOS, use: brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick"
     exit 1
 fi
 

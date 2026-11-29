@@ -56,8 +56,8 @@ fi
 if [[ -z "${WICK_SKIP_BIN_INSTALL:-}" ]]; then
     if ! command -v wick &>/dev/null; then
         echo "Installing wick via Homebrew..."
-        brew tap wickproject/wick 2>/dev/null && brew install wick 2>/dev/null || {
-            red "Homebrew install failed. Install manually: brew tap wickproject/wick && brew install wick"
+        brew tap wickproject/wick 2>/dev/null && brew trust --formula wickproject/wick/wick 2>/dev/null; brew install wick 2>/dev/null || {
+            red "Homebrew install failed. Install manually: brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick"
             exit 1
         }
     fi
