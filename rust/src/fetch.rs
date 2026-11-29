@@ -608,12 +608,10 @@ async fn cef_render_or_install(
 }
 
 static LAST_INSTALL_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-struct InstallState {
-    in_progress: bool,
-    failed_at: Option<std::time::Instant>,
-}
-static INSTALL_STATE: std::sync::Mutex<InstallState> =
-    std::sync::Mutex::new(InstallState { in_progress: false, failed_at: None });
+/// When the last auto-install failed. The async lock also serializes
+/// install attempts (see attempt_cef_install).
+static LAST_INSTALL_FAILURE: tokio::sync::Mutex<Option<std::time::Instant>> =
+    tokio::sync::Mutex::const_new(None);
 const INSTALL_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 static USER_DECLINED_INSTALL: std::sync::atomic::AtomicBool =
@@ -631,14 +629,20 @@ async fn attempt_cef_install() -> bool {
     if crate::cef::renderer_present() {
         return crate::cef::is_available();
     }
-    // One attempt at a time, and after a failure wait before trying again
-    // (but do retry: the user may have fixed the cause). Checked before any
-    // prompt, so a user isn't asked again while it can't run.
-    {
-        let state = INSTALL_STATE.lock().unwrap_or_else(|p| p.into_inner());
-        if state.in_progress || state.failed_at.is_some_and(|t| t.elapsed() < INSTALL_RETRY_AFTER) {
-            return false;
-        }
+    // One attempt at a time: concurrent fetches wait here for a running
+    // install and then use it. An async mutex, so a cancelled request
+    // releases it.
+    let mut failed_at = LAST_INSTALL_FAILURE.lock().await;
+    if crate::cef::is_available() {
+        return true;
+    }
+    if USER_DECLINED_INSTALL.load(Ordering::Relaxed) {
+        return false;
+    }
+    // After a failure, wait before trying again (but do retry: the user may
+    // have fixed the cause). Checked before prompting.
+    if failed_at.is_some_and(|t| t.elapsed() < INSTALL_RETRY_AFTER) {
+        return false;
     }
     let policy = cef_install_policy();
     let consented = match policy {
@@ -651,29 +655,19 @@ async fn attempt_cef_install() -> bool {
         *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = None;
         return false;
     }
-    {
-        let mut state = INSTALL_STATE.lock().unwrap_or_else(|p| p.into_inner());
-        if state.in_progress {
-            return false;
-        }
-        state.in_progress = true;
-    }
-    *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = None;
     let error = match crate::pro::activate(None).await {
         Ok(()) if crate::cef::is_available() => None,
         Ok(()) => Some("the installer finished but the renderer isn't usable; run `wick install cef` for details".to_string()),
         Err(e) => Some(format!("{e:#}")),
     };
-    let installed = error.is_none();
     if let Some(e) = &error {
         eprintln!("CEF install failed: {e}");
         eprintln!("Continuing with Cronet-only fetch.");
     }
+    *failed_at = error.as_ref().map(|_| std::time::Instant::now());
+    let installed = error.is_none();
     // Kept for the render=cef error: MCP clients don't show stderr.
     *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = error;
-    let mut state = INSTALL_STATE.lock().unwrap_or_else(|p| p.into_inner());
-    state.in_progress = false;
-    state.failed_at = if installed { None } else { Some(std::time::Instant::now()) };
     installed
 }
 
