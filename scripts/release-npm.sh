@@ -8,12 +8,10 @@ PKG="${PKG:-wick-mcp}"
 NPM_TRANSIENT_RE="${NPM_TRANSIENT_RE:-E429|E5[0-9][0-9]|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ERR_SOCKET_TIMEOUT}"
 RETRY_SLEEP="${RETRY_SLEEP:-15}"
 
-# Prints `npm view $PKG@$1 $2` (or of $PKG itself when $1 is empty; empty
-# if it doesn't exist: npm says E404), retrying transient errors. Fails on
-# any other error.
+# Prints `npm view $PKG@$1 $2` (empty if the version doesn't exist: npm
+# says E404), retrying transient errors. Fails on any other error.
 npm_view_field() {
-  local version=$1 field=$2 out attempt spec="$PKG"
-  [ -n "$version" ] && spec="$PKG@$version"
+  local version=$1 field=$2 out attempt spec="$PKG@$1"
   for attempt in 1 2 3 4; do
     if out=$(npm view "$spec" "$field" 2>npm-view.err); then
       printf '%s' "$out"
@@ -75,7 +73,7 @@ wait_published() {
 
 # True if $PKG@$1 was published and later unpublished: npm keeps it in
 # `time` but not in `versions`, and never allows the number again. Errors
-# count as "no" (the caller then just waits).
+# count as "no" (the caller then just omits that explanation).
 was_unpublished() {
   local version=$1 meta read
   # Two reads a minute apart must agree: a packument caught mid-processing
@@ -116,4 +114,21 @@ verify_published() {
     return 1
   fi
   echo "$PKG@$version on npm matches this release's checksums."
+}
+
+# Prints the repo's v* tags, one per line. Fails if they can't be listed.
+release_tags() {
+  local out
+  out=$(git ls-remote --tags --refs origin 'v*') || return 1
+  # shellcheck disable=SC2001 # a per-line edit
+  sed 's#.*refs/tags/##' <<<"$out"
+}
+
+# True if tag $1 is the highest release among the tags in $2 (one per line)
+# and itself. Prereleases (tags with "-") are never highest, and are left
+# out of the comparison: sort -V puts v1.0.0-rc1 after v1.0.0.
+is_highest_release() {
+  local tag=$1 tags=$2
+  [[ "$tag" == *-* ]] && return 1
+  [ "$(printf '%s\n%s\n' "$tags" "$tag" | grep -v -- - | sed '/^$/d' | sort -V | tail -1)" = "$tag" ]
 }

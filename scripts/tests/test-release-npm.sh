@@ -54,6 +54,17 @@ run "1  | E404" "1  | E404" "1  | E401"; check "hard error after E404s fails"   
 CMD='wait_field 1.0.0 mcpName 0'
 run "0  | ";                             check "empty field until deadline fails" "1 " "$rc $out"
 
+hr() { if is_highest_release "$1" "$2"; then echo yes; else echo no; fi; }
+tags=$'v0.12.0\nv0.13.1\nv0.14.0-rc1\nv0.9.0'
+check "next release is highest"            yes "$(hr v0.13.2 "$tags")"
+check "backport is not highest"            no  "$(hr v0.12.5 "$tags")"
+check "version compare, not string compare" yes "$(hr v0.13.10 $'v0.13.9\nv0.13.1')"
+check "final release beats its own rc"     yes "$(hr v0.14.0 "$tags")"
+check "final release beats a higher rc"    yes "$(hr v0.13.2 $'v0.13.1\nv0.14.0-rc1')"
+check "prerelease is never highest"        no  "$(hr v0.15.0-rc1 "$tags")"
+check "re-run of the current highest"      yes "$(hr v0.13.1 "$tags")"
+check "first release"                      yes "$(hr v0.1.0 "")"
+
 export UNPUBLISH_RECHECK=0
 CMD='was_unpublished 1.0.0'
 run '0 {"time":{"1.0.0":"t"},"versions":["0.9.0"]} | ' '0 {"time":{"1.0.0":"t"},"versions":["0.9.0"]} | '

@@ -4,11 +4,14 @@ on:
   push:
     tags: ["v*"]
 
-# One release run at a time, across all tags: a run for a moved tag must
-# not overlap the previous run's publish, and two releases must not race
-# to mark themselves GitHub Latest.
+# One release run per tag at a time: a run for a moved tag must not overlap
+# the previous run's publish. (Not one group for all tags: GitHub keeps one
+# pending run per group and cancels the others, so tags pushed together
+# would drop releases.) Runs for different tags can overlap, so which of
+# them is GitHub Latest and npm latest is decided from the repo's tags, not
+# from whichever published first.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -222,19 +225,15 @@ jobs:
             gh release upload "$TAG_NAME" "${missing[@]}"
           fi
           if [ "$(jq -r .isDraft <<<"$view")" = true ]; then
-            # Mark it Latest only if it is the highest released version, so
-            # a backport to an older line doesn't take over releases/latest.
-            # Prereleases (tags with "-") are never Latest, and are left out
-            # of the comparison (sort -V puts v1.0.0-rc1 after v1.0.0).
-            tags=$(gh release list --exclude-drafts --limit 200 --json tagName,isPrerelease \
-              --jq '.[] | select(.isPrerelease | not) | .tagName')
+            # Mark it Latest only if it is the highest release tag, so a
+            # backport to an older line doesn't take over releases/latest.
+            tags=$(release_tags)
             latest=false
-            if [[ "$TAG_NAME" != *-* ]]; then
-              highest=$(printf '%s\n%s\n' "$tags" "$TAG_NAME" | grep -v -- - | sed '/^$/d' | sort -V | tail -1)
-              [ "$highest" = "$TAG_NAME" ] && latest=true
-            fi
-            echo "All assets uploaded; publishing $TAG_NAME (latest=$latest)."
-            gh release edit "$TAG_NAME" --draft=false --latest="$latest"
+            is_highest_release "$TAG_NAME" "$tags" && latest=true
+            is_pre=false
+            [[ "$TAG_NAME" == *-* ]] && is_pre=true
+            echo "All assets uploaded; publishing $TAG_NAME (latest=$latest, prerelease=$is_pre)."
+            gh release edit "$TAG_NAME" --draft=false --latest="$latest" --prerelease="$is_pre"
           fi
 
   # Publishes wick-mcp to npm through trusted publishing (OIDC: no stored
@@ -313,16 +312,15 @@ jobs:
             exit 0
           fi
           # npm's `latest` tag only moves forward: a prerelease publishes
-          # under `next`, and a version below the current latest (a backport)
-          # under `legacy`, so `npx wick-mcp` never goes backwards.
-          npm_tag=latest
+          # under `next`, and anything but the highest release tag (a
+          # backport) under `legacy`, so `npx wick-mcp` never goes backwards.
+          # Same rule as GitHub Latest in the release job.
+          tags=$(release_tags)
+          npm_tag=legacy
           if [[ "$V" == *-* ]]; then
             npm_tag=next
-          else
-            current=$(npm_view_field "" dist-tags.latest 2>/dev/null || true)
-            if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$current" "$V" | sort -V | tail -1)" != "$V" ]; then
-              npm_tag=legacy
-            fi
+          elif is_highest_release "$TAG_NAME" "$tags"; then
+            npm_tag=latest
           fi
           echo "publishing $V with dist-tag $npm_tag"
           # stderr goes to a file first and is always shown, so npm's
@@ -394,6 +392,12 @@ jobs:
           elif [ "$code" != 404 ]; then
             echo "MCP registry lookup failed: HTTP $code"
             exit 1
+          fi
+          # The registry ranks versions by semver, so a prerelease would
+          # become its latest; those stay on npm's `next` tag only.
+          if [[ "$TAG_NAME" == *-* ]]; then
+            echo "$TAG_NAME is a prerelease; not publishing it to the MCP registry."
+            exit 0
           fi
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish
