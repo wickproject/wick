@@ -230,7 +230,13 @@ jobs:
             latest=false
             if [[ "$TAG_NAME" != *-* ]]; then
               above=$(outranking_version "$TAG_NAME")
-              if [ -z "$above" ]; then latest=true; else echo "not Latest: $above is higher."; latest_fix_hint "$TAG_NAME"; fi
+              if [ -z "$above" ]; then
+                latest=true
+              elif [ "$above" = "$TAG_NAME" ]; then
+                echo "$TAG_NAME is not a vX.Y.Z tag; never Latest."
+              else
+                echo "not Latest: $above is higher. If $above was abandoned, delete its tag and run: gh release edit $TAG_NAME --latest"
+              fi
             fi
             is_pre=false
             [[ "$TAG_NAME" == *-* ]] && is_pre=true
@@ -317,18 +323,8 @@ jobs:
           # under `next`, and a version that a tag or npm's latest outranks
           # (a backport) under `legacy`, so `npx wick-mcp` never goes
           # backwards. Decided again before every attempt, since retries
-          # can take minutes; a failed re-read keeps the last decision, and
-          # a failed first read stops the step.
+          # can take minutes (npm_dist_tag says when a failed check stops).
           npm_tag=""
-          choose_npm_tag() {
-            if [[ "$V" == *-* ]]; then npm_tag=next; return; fi
-            local above
-            if ! above=$(outranking_version "$TAG_NAME"); then
-              [ -n "$npm_tag" ] && { echo "could not re-check the dist-tag; keeping $npm_tag"; return; }
-              exit 1
-            fi
-            if [ -z "$above" ]; then npm_tag=latest; else npm_tag=legacy; echo "$above is higher; publishing under legacy."; latest_fix_hint "$TAG_NAME"; fi
-          }
           # stderr goes to a file first and is always shown, so npm's
           # notices (provenance, "being processed") stay in the log. E409
           # ("... before the previous package has been fully processed")
@@ -336,7 +332,7 @@ jobs:
           # processing: retry with backoff.
           deadline=$((SECONDS + 1200))
           while :; do
-            choose_npm_tag
+            npm_tag=$(npm_dist_tag "$TAG_NAME" "$npm_tag")
             echo "publishing $V with dist-tag $npm_tag"
             rc=0
             npm publish --access public --tag "$npm_tag" 2>npm-publish.err || rc=$?
@@ -350,6 +346,9 @@ jobs:
             fi
             break
           done
+          if [ "$rc" -eq 0 ] && [ "$npm_tag" = legacy ] && [[ "$TAG_NAME" =~ $FINAL_RE ]]; then
+            echo "If the higher version was abandoned, delete its tag (or move npm's latest back), then run: npm dist-tag add wick-mcp@$V latest"
+          fi
           if [ "$rc" -ne 0 ]; then
             grep -qi "previously published" npm-publish.err || exit 1
             # A re-run while npm is still processing an earlier publish of

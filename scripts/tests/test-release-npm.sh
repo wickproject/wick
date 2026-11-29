@@ -84,8 +84,25 @@ CMD='outranking_version v0.14.0'
 GIT_TAGS="v0.14.0-rc1 v0.14.0"
 run '0 0.13.1 | ';                 check "final is not outranked by its rc"      "0 " "$rc $out"
 CMD='outranking_version vnext'
-GIT_TAGS=""
-run '1  | npm error code E404';    check "a non-version tag is always outranked" "0 vnext" "$rc $out"
+GIT_TAGS="" GIT_FAIL=1
+run '0 untouched | ';              check "a non-version tag is always outranked" "0 vnext" "$rc $out"
+check "...without reading npm or git" "0 untouched | " "$(cat "$RESP")"
+GIT_FAIL=""
+
+CMD='npm_dist_tag v0.14.0-rc1'
+run;                               check "prerelease goes to next"               "0 next" "$rc $out"
+GIT_TAGS="v0.13.1"
+CMD='npm_dist_tag v0.13.2'
+run '0 0.13.1 | ';                 check "highest goes to latest"                "0 latest" "$rc $out"
+run '0 0.14.0 | ';                 check "outranked goes to legacy"              "0 legacy" "$rc $out"
+CMD='npm_dist_tag v2'
+run;                               check "non-version tag goes to legacy"        "0 legacy" "$rc $out"
+CMD='npm_dist_tag v0.13.2'
+run '1  | npm error code E401';    check "failed first check fails"              "1 " "$rc $out"
+CMD='npm_dist_tag v0.13.2 legacy'
+run '1  | npm error code E401';    check "failed re-check keeps legacy"          "0 legacy" "$rc $out"
+CMD='npm_dist_tag v0.13.2 latest'
+run '1  | npm error code E401';    check "failed re-check never keeps latest"    "1 " "$rc $out"
 
 CMD='npm_view_field "" dist-tags.latest'
 run "0 0.13.1 | ";            check "package-level field"          "0 0.13.1" "$rc $out"

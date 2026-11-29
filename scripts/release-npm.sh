@@ -124,8 +124,9 @@ FINAL_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 # the repo's tags (visible to every run from the moment they are pushed, so
 # runs for tags pushed together agree) plus npm's dist-tags.latest (which
 # may have no tag, and unlike a published version can be moved with `npm
-# dist-tag add`). Stray tags (vnext, v2) and prereleases are left out.
-# Fails if either read does.
+# dist-tag add`). Other npm versions (say one published by hand under
+# another dist-tag) deliberately don't count. Stray tags (vnext, v2) and
+# prereleases are left out. Fails if either read does.
 final_versions() {
   local tags npm_latest
   tags=$(git ls-remote --tags --refs origin 'v*') || return 1
@@ -149,8 +150,21 @@ outranking_version() {
   [ "$top" = "$1" ] || echo "$top"
 }
 
-# How to make $1 Latest by hand once whatever outranked it is gone (a re-run
-# doesn't: Latest is only decided when a version is first released).
-latest_fix_hint() {
-  echo "If that version was abandoned, delete its tag (or move npm's latest back) and then run: gh release edit $1 --latest && npm dist-tag add $PKG@${1#v} latest"
+# Prints the npm dist-tag for tag $1: `next` for a prerelease, `legacy`
+# when something outranks it (or it isn't vX.Y.Z), else `latest`. $2 is the
+# previous decision when re-checking before a retry: if the check fails
+# then, a previous `legacy` is kept (safe), but never a previous `latest`,
+# which something published since might now outrank. Explanations go to
+# stderr. Fails if the check fails and nothing safe can be kept.
+npm_dist_tag() {
+  local tag=$1 prev=${2:-} above
+  if [[ "$tag" == *-* ]]; then echo next; return 0; fi
+  if ! above=$(outranking_version "$tag"); then
+    if [ "$prev" = legacy ]; then echo "could not re-check the dist-tag; keeping legacy" >&2; echo legacy; return 0; fi
+    return 1
+  fi
+  if [ -z "$above" ]; then echo latest; return 0; fi
+  if [ "$above" = "$tag" ]; then echo "$tag is not a vX.Y.Z tag; never npm latest" >&2
+  else echo "$above is higher than $tag" >&2; fi
+  echo legacy
 }
