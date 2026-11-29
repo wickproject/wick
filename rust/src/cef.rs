@@ -254,14 +254,19 @@ fn find_renderer() -> Result<PathBuf> {
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("wick-renderer"))),
         Some(PathBuf::from("/opt/wick/wick-renderer")),
-        // Where `wick install cef` puts it (the same wick home as the rest
-        // of Wick's state, including when HOME is unset).
-        Some(crate::analytics::wick_home().join("cef").join("wick-renderer")),
-        Some(
-            crate::analytics::wick_home()
+        // Where `wick install cef` puts it. Only under a real HOME: the
+        // wick-home fallback for an unset HOME is a shared /tmp directory,
+        // and executing a renderer another user could plant there would be
+        // a privilege escalation.
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h).join(".wick").join("cef").join("wick-renderer")
+        }),
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join(".wick")
                 .join("cef")
-                .join("wick-renderer.app/Contents/MacOS/wick-renderer"),
-        ),
+                .join("wick-renderer.app/Contents/MacOS/wick-renderer")
+        }),
     ];
 
     for loc in locations.iter().flatten() {

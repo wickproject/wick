@@ -81,6 +81,11 @@ mod linux {
 
     pub fn install(ref_name: &str) -> Result<()> {
         let _guard = IN_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+        // Never install executables under the shared /tmp fallback that
+        // wick_home() uses without HOME (see cef::find_renderer).
+        if std::env::var_os("HOME").is_none_or(|h| h.is_empty()) {
+            bail!("HOME is not set; set it so the CEF renderer installs into ~/.wick/cef");
+        }
         let home = crate::analytics::wick_home();
         std::fs::create_dir_all(&home)?;
         // Held for the whole install; another wick process waits here.
