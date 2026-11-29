@@ -27,10 +27,10 @@ Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudf
 
 ## Limits
 
-- `robots.txt` is respected by default. `respect_robots=false` overrides it, and the user takes responsibility.
-- Requests come from the user's own IP (unless a SOCKS5 proxy is set with `--proxy` or `WICK_PROXY`), so per-IP rate limits and geo-restrictions apply.
+- `wick_fetch`, `wick_crawl` and `wick_fetch_to_file` check `robots.txt` by default and allow the request when `robots.txt` can't be read. `respect_robots=false` skips the check, and the user takes responsibility. `wick_search`, `wick_download` and `wick_map`'s sitemap read don't check it.
+- Requests come from the user's own IP, so per-IP rate limits and geo-restrictions apply. A SOCKS5 proxy set with `--proxy` or `WICK_PROXY` covers the Cronet fetches; the CEF renderer uses only `WICK_PROXY` on Linux and neither on macOS, and `wick_download` needs yt-dlp's own proxy settings.
 - Prebuilt binaries: macOS arm64 and Linux x64.
-- Anonymous usage telemetry, including: per fetch, the hostname, strategy, HTTP status, success, timing, calling tool, retry flag, version and OS; daily pings with version and OS; the sender's country (from the IP); and `wick_request_capability` reports. No full URLs, page content or IP addresses are stored. Opt out with `WICK_TELEMETRY=0` or by creating `~/.wick/no-telemetry`. Details: https://getwick.dev/docs.html#telemetry
+- Anonymous usage telemetry, including: per fetch, the hostname, strategy, HTTP status, success, timing, calling tool, retry flag, version and OS; daily pings with version and OS; the sender's country (from the IP); and `wick_request_capability` reports. No full URLs or page content are stored, and the sender's IP address isn't either (a target host that is an IP address is stored as the host). Opt out with `WICK_TELEMETRY=0` or by creating `~/.wick/no-telemetry`. Details: https://getwick.dev/docs.html#telemetry
 
 ## Links
 
