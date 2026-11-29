@@ -35,7 +35,7 @@ curl -fsSL https://wickproject.github.io/wick/apt/install.sh | bash
 wick setup
 ```
 
-**npm (any platform):**
+**npm (macOS arm64, Linux x64):**
 ```bash
 npm install -g wick-mcp
 wick setup

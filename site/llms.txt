@@ -1,6 +1,6 @@
 # Wick
 
-> Wick is an open-source MCP server (and CLI) that gives AI agents browser-grade web access. It fetches pages through Chrome's real network stack (Cronet, so the TLS and HTTP/2 fingerprint is a real browser's) from the user's own machine and IP, and returns clean markdown. With the optional Chromium (CEF) renderer installed, it falls back to a real browser when a page is blocked or needs JavaScript. MIT licensed, free, runs locally.
+> Wick is an open-source MCP server (and CLI) that gives AI agents browser-grade web access. It fetches pages through Chrome's real network stack (Cronet, so the TLS and HTTP/2 fingerprint is a real browser's) from the user's own machine and IP (or a configured proxy), and returns clean markdown. With the optional Chromium (CEF) renderer installed, it falls back to a real browser when a page is blocked or needs JavaScript. MIT licensed, free, runs locally.
 
 Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudflare, Akamai or other bot challenge, or a page that is empty without JavaScript (the last needs the CEF renderer). It is also a general-purpose fetch: HTML comes back as markdown, and plain-text files (READMEs, source code, JSON) come back as served.
 
@@ -9,16 +9,16 @@ Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudf
 - npm (macOS arm64, Linux x64; Node 18+): `npm install -g wick-mcp`, then `wick setup`
 - Homebrew (macOS): `brew tap wickproject/wick && brew install wick`, then `wick setup`
 - Linux (apt): `curl -fsSL https://wickproject.github.io/wick/apt/install.sh | bash`, then `wick setup`
-- `wick setup` registers Wick with Claude Code through `claude mcp add`. If the `claude` CLI isn't installed, it writes `~/.claude.json` and, if Cursor is installed, `~/.cursor/mcp.json`.
+- `wick setup` registers Wick with Claude Code through `claude mcp add`. If the `claude` CLI isn't installed or `claude mcp add` fails, it writes `~/.claude.json` and, if Cursor is installed, `~/.cursor/mcp.json`.
 - Other MCP clients: run `wick serve --mcp` over stdio. Use the absolute path from `which wick` as the command, because GUI-launched clients often lack Homebrew or Node on their PATH. For an npm install, the command is the absolute path to `node` with the absolute path of the `wick` launcher as the first argument.
 - MCP registry name: `io.github.wickproject/wick`
-- Chromium (CEF) renderer, optional: `wick install cef`. On macOS arm64 it downloads and installs it; on Linux x64 it prints the install script to run with sudo. Without it, blocked or JavaScript-only pages return a hint to install it.
+- Chromium (CEF) renderer, optional: `wick install cef`. On macOS arm64 it downloads (or builds) and installs it; on Linux x64 it prints the install script to run with sudo. Without it, blocked or JavaScript-only pages return a hint to install it.
 
 ## Tools
 
-- `wick_fetch(url, format?, render?, wait_for_selector?, respect_robots?)`: read one URL. `format` is markdown (default), html or text. `render` is auto (default: Cronet, escalating to CEF when installed), cef (force the CEF renderer; fails if it isn't installed) or cronet (never render). `wait_for_selector` waits for a CSS selector before capturing a rendered page. A 404 lists likely URLs on the same site.
+- `wick_fetch(url, format?, render?, wait_for_selector?, respect_robots?)`: read one URL. `format` is markdown (default), html or text. `render` is auto (default: Cronet, escalating to CEF when installed), cef (force the CEF renderer; fails if it isn't installed, unless `WICK_AUTO_INSTALL_CEF=1` lets it install first) or cronet (never render). `wait_for_selector` waits for a CSS selector before capturing a rendered page. A 404 lists likely URLs on the same site.
 - `wick_search(query, num_results?)`: web search (DuckDuckGo). `num_results` defaults to 5 (max 20). Read results with `wick_fetch`.
-- `wick_crawl(url, max_depth?, max_pages?, path_filter?, format?, respect_robots?)`: follow same-site links and return each page (markdown by default). `max_pages` defaults to 10 (max 50), `max_depth` to 2 (max 5). Good for documentation sites.
+- `wick_crawl(url, max_depth?, max_pages?, path_filter?, format?, respect_robots?)`: follow links on the same host (scheme and hostname) and return each page (markdown by default). `max_pages` defaults to 10 (max 50), `max_depth` to 2 (max 5). Good for documentation sites.
 - `wick_map(url, limit?, use_sitemap?, path_filter?, respect_robots?)`: list a site's URLs, from sitemap.xml first and then links. `limit` defaults to 100 (max 5,000).
 - `wick_fetch_to_file(url, path, respect_robots?)`: save the raw response (PDFs, images, archives) to a local file.
 - `wick_download(url, output_dir?, info_only?)`: download video or audio from YouTube, Reddit, X and 1,000+ sites (needs yt-dlp).
@@ -28,9 +28,9 @@ Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudf
 ## Limits
 
 - `robots.txt` is respected by default. `respect_robots=false` overrides it, and the user takes responsibility.
-- Requests come from the user's own IP, so per-IP rate limits and geo-restrictions apply.
+- Requests come from the user's own IP (unless a SOCKS5 proxy is set with `--proxy` or `WICK_PROXY`), so per-IP rate limits and geo-restrictions apply.
 - Prebuilt binaries: macOS arm64 and Linux x64.
-- Anonymous usage telemetry: per fetch, the hostname, strategy, HTTP status, success, timing and MCP tool; daily pings with version and OS; the sender's country (from the IP); and `wick_request_capability` reports. No full URLs, page content or IP addresses are stored. Opt out with `WICK_TELEMETRY=0` or by creating `~/.wick/no-telemetry`. Details: https://getwick.dev/docs.html#telemetry
+- Anonymous usage telemetry, including: per fetch, the hostname, strategy, HTTP status, success, timing, calling tool, retry flag, version and OS; daily pings with version and OS; the sender's country (from the IP); and `wick_request_capability` reports. No full URLs, page content or IP addresses are stored. Opt out with `WICK_TELEMETRY=0` or by creating `~/.wick/no-telemetry`. Details: https://getwick.dev/docs.html#telemetry
 
 ## Links
 
