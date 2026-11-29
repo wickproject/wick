@@ -16,7 +16,7 @@ Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudf
 
 ## Tools
 
-- `wick_fetch(url, format?, render?, wait_for_selector?, respect_robots?)`: read one URL. `format` is markdown (default), html or text. `render` is auto (default: Cronet, escalating to CEF when installed), cef (force the CEF renderer; fails if it isn't installed, unless `WICK_AUTO_INSTALL_CEF=1` lets it install first) or cronet (never render). `wait_for_selector` waits for a CSS selector before capturing a rendered page. A 404 lists likely URLs on the same site.
+- `wick_fetch(url, format?, render?, wait_for_selector?, respect_robots?)`: read one URL. `format` is markdown (default), html or text. `render` is auto (default: Cronet first, escalating to CEF when it's installed, or installing it first when `WICK_AUTO_INSTALL_CEF=1`; with CEF installed, hosts on Wick's known-sites list and hosts that needed CEF before go to CEF first, and known sites may wait for a default selector), cef (force the CEF renderer; fails if it isn't installed, unless `WICK_AUTO_INSTALL_CEF=1` lets it install first) or cronet (never render). `wait_for_selector` waits for a CSS selector before capturing a rendered page. A 404 lists likely URLs on the same site.
 - `wick_search(query, num_results?)`: web search (DuckDuckGo). `num_results` defaults to 5 (max 20). Read results with `wick_fetch`.
 - `wick_crawl(url, max_depth?, max_pages?, path_filter?, format?, respect_robots?)`: follow links on the same host (scheme and hostname) and return each page (markdown by default). `max_pages` defaults to 10 (max 50), `max_depth` to 2 (max 5). Good for documentation sites.
 - `wick_map(url, limit?, use_sitemap?, path_filter?, respect_robots?)`: list a site's URLs, from sitemap.xml first and then links. `limit` defaults to 100 (max 5,000).
@@ -28,7 +28,8 @@ Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudf
 ## Limits
 
 - `wick_fetch`, `wick_crawl` and `wick_fetch_to_file` check `robots.txt` by default and allow the request when `robots.txt` can't be read. `respect_robots=false` skips the check, and the user takes responsibility. `wick_search`, `wick_download` and `wick_map`'s sitemap read don't check it.
-- Requests come from the user's own IP, so per-IP rate limits and geo-restrictions apply. A SOCKS5 proxy set with `--proxy` or `WICK_PROXY` covers the Cronet fetches; the CEF renderer uses only `WICK_PROXY` on Linux and neither on macOS, and `wick_download` needs yt-dlp's own proxy settings.
+- Requests come from the user's own IP, so per-IP rate limits and geo-restrictions apply. A SOCKS5 proxy set with `--proxy` or `WICK_PROXY` covers the Cronet fetches; the CEF renderer uses only `WICK_PROXY` on Linux and neither on macOS, and `wick_download` needs yt-dlp's own proxy settings. In auto mode, hosts sent to CEF first therefore skip a `--proxy` given on the command line (and, on macOS, any proxy); use `render=cronet` to keep them on the proxy.
+- Wick refreshes its known-sites list from releases.getwick.dev in the background, unless telemetry is off.
 - Prebuilt binaries: macOS arm64 and Linux x64.
 - Anonymous usage telemetry, including: per fetch, the hostname, strategy, HTTP status, success, timing, calling tool, retry flag, version and OS; daily pings with version and OS; the sender's country (from the IP); and `wick_request_capability` reports. No full URLs or page content are stored, and the sender's IP address isn't either (a target host that is an IP address is stored as the host). Opt out with `WICK_TELEMETRY=0` or by creating `~/.wick/no-telemetry`. Details: https://getwick.dev/docs.html#telemetry
 
