@@ -1,18 +1,22 @@
 #!/bin/bash
-# Usage: check-linux-binary.sh MAX_GLIBC FILE...
+# Usage: check-linux-binary.sh [--glibc-only] MAX_GLIBC FILE...
 # Fails unless every FILE (the wick binary and the libcronet.so shipped
 # beside it) loads on glibc MAX_GLIBC (2.31: Debian 11, Ubuntu 20.04 and
-# newer) and links only libraries every glibc system has, plus
-# libcronet.so. A binary built on a newer glibc picks up newer symbol
+# newer) and links only libraries every glibc system has, plus the
+# libcronet.so / libcef.so shipped beside it. A binary built on a newer glibc picks up newer symbol
 # versions (log10f@GLIBC_2.43 made 0.13.x fail to start on Debian 12 and
 # Ubuntu 24.04).
 set -euo pipefail
+# --glibc-only: check symbol versions but not the linked libraries (for
+# libcef.so, whose system dependencies come from the distro).
+glibc_only=
+if [ "${1:-}" = --glibc-only ]; then glibc_only=1; shift; fi
 if [ "$#" -lt 2 ] || ! [[ "$1" =~ ^[0-9]+\.[0-9]+$ ]]; then
-  echo "usage: $0 MAX_GLIBC FILE..." >&2; exit 2
+  echo "usage: $0 [--glibc-only] MAX_GLIBC FILE..." >&2; exit 2
 fi
 max=$1; shift
 command -v objdump >/dev/null || { echo "objdump not found (install binutils)" >&2; exit 1; }
-allowed='^(libcronet\.so|libgcc_s\.so\.1|libm\.so\.6|libc\.so\.6|ld-linux-x86-64\.so\.2|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1)$'
+allowed='^(libcronet\.so|libcef\.so|libgcc_s\.so\.1|libm\.so\.6|libc\.so\.6|ld-linux-x86-64\.so\.2|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1)$'
 fail=0
 for f in "$@"; do
   # Every GLIBC_* name the file requires: versioned symbols plus the
@@ -37,6 +41,7 @@ for f in "$@"; do
     objdump -T "$f" | grep -F "GLIBC_$need" >&2 || true
     fail=1
   fi
+  [ -n "$glibc_only" ] && continue
   bad=$(objdump -p "$f" | awk '/NEEDED/ {print $2}' | grep -Ev "$allowed" || true)
   if [ -n "$bad" ]; then
     echo "$f links libraries not every Linux system has: $bad" >&2

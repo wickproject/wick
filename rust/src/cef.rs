@@ -141,18 +141,25 @@ fn ensure_daemon(use_residential: bool) -> Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
 
-    // Xvfb for Linux WebGL
+    // Xvfb for Linux WebGL, when it's installed. Only point the renderer at
+    // :99 if that X server is actually up: with DISPLAY set and no server,
+    // CEF fails to initialize, while with no DISPLAY it runs headless.
     #[cfg(target_os = "linux")]
     if std::env::var("DISPLAY").is_err() {
-        if !std::path::Path::new("/tmp/.X99-lock").exists() {
-            let _ = std::process::Command::new("Xvfb")
+        if !xvfb_running() {
+            let spawned = std::process::Command::new("Xvfb")
                 .args([":99", "-screen", "0", "1920x1080x24"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn();
-            std::thread::sleep(Duration::from_secs(1));
+                .spawn()
+                .is_ok();
+            if spawned {
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
-        cmd.env("DISPLAY", ":99");
+        if xvfb_running() {
+            cmd.env("DISPLAY", ":99");
+        }
     }
 
     // LD_LIBRARY_PATH. On Linux with a display, also include the multiarch
@@ -163,9 +170,7 @@ fn ensure_daemon(use_residential: bool) -> Result<()> {
             #[cfg(target_os = "linux")]
             {
                 let mut parts = Vec::new();
-                if std::env::var("DISPLAY").is_ok()
-                    || std::path::Path::new("/tmp/.X99-lock").exists()
-                {
+                if std::env::var("DISPLAY").is_ok() || xvfb_running() {
                     if let Some(multiarch) = linux_multiarch_lib_dir() {
                         parts.push(multiarch.display().to_string());
                     }
@@ -219,8 +224,113 @@ fn kill_daemon() {
     }
 }
 
+/// True when a renderer is installed and, on Linux, the system libraries
+/// libcef.so needs are present (otherwise it can't start).
 pub fn is_available() -> bool {
+    find_renderer().is_ok() && libs_ok()
+}
+
+/// True when renderer files exist, whether or not they can start.
+#[allow(dead_code)]
+pub fn renderer_present() -> bool {
     find_renderer().is_ok()
+}
+
+/// HOME as an absolute path. An empty or relative HOME would make the
+/// renderer path relative to the working directory, where anyone could
+/// plant one; the /tmp fallback Wick uses for data is shared, so it isn't
+/// used for executables either.
+pub(crate) fn real_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+/// Linux: what libcef.so needs that the system lacks, from `ldd`.
+#[derive(Default, Debug, PartialEq)]
+pub struct MissingLibs {
+    /// Libraries not found at all (`libnss3.so => not found`).
+    pub libs: Vec<String>,
+    /// Version requirements an installed library doesn't meet (`version
+    /// `GLIBC_2.38' not found`): the system is too old for this renderer.
+    pub versions: Vec<String>,
+}
+
+#[allow(dead_code)]
+impl MissingLibs {
+    pub fn is_empty(&self) -> bool {
+        self.libs.is_empty() && self.versions.is_empty()
+    }
+}
+
+/// Checks libcef.so with `ldd`; None when it couldn't be checked.
+#[cfg(target_os = "linux")]
+pub fn missing_libs() -> Option<MissingLibs> {
+    let dir = find_renderer().ok()?.parent()?.to_path_buf();
+    let out = Command::new("ldd").arg(dir.join("libcef.so")).stdin(Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    Some(parse_ldd(&text))
+}
+
+/// Parses `ldd` output: `soname => not found` lines are missing libraries;
+/// `...: version `X' not found` lines are unmet version requirements (their
+/// first word is a file path, not a library to install).
+#[allow(dead_code)]
+fn parse_ldd(text: &str) -> MissingLibs {
+    let mut m = MissingLibs::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some((name, rest)) = line.split_once("=>") {
+            if rest.trim() == "not found" {
+                m.libs.push(name.trim().to_string());
+            }
+        } else if let Some(i) = line.find("version `") {
+            if line.contains("not found") {
+                let v = &line[i + "version `".len()..];
+                m.versions.push(v.split('\'').next().unwrap_or(v).to_string());
+            }
+        }
+    }
+    m.libs.sort();
+    m.libs.dedup();
+    m.versions.sort();
+    m.versions.dedup();
+    m
+}
+
+/// Cached: a pass sticks; a failure is rechecked after a minute, so a
+/// long-running server notices libraries installed meanwhile.
+#[cfg(target_os = "linux")]
+fn libs_ok() -> bool {
+    static LAST: Mutex<Option<(bool, std::time::Instant)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((ok, at)) = *last {
+        if ok || at.elapsed() < Duration::from_secs(60) {
+            return ok;
+        }
+    }
+    let ok = missing_libs().is_none_or(|m| m.is_empty());
+    *last = Some((ok, std::time::Instant::now()));
+    ok
+}
+
+#[cfg(not(target_os = "linux"))]
+fn libs_ok() -> bool {
+    true
+}
+
+/// The directory holding the renderer that would be used, if any.
+#[allow(dead_code)]
+pub fn renderer_dir() -> Option<PathBuf> {
+    find_renderer().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+/// True when an X server is accepting connections on display :99. A lock
+/// file or pid left behind by a dead Xvfb doesn't count.
+#[cfg(target_os = "linux")]
+fn xvfb_running() -> bool {
+    std::os::unix::net::UnixStream::connect("/tmp/.X11-unix/X99").is_ok()
 }
 
 fn find_renderer() -> Result<PathBuf> {
@@ -233,12 +343,13 @@ fn find_renderer() -> Result<PathBuf> {
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("wick-renderer"))),
         Some(PathBuf::from("/opt/wick/wick-renderer")),
-        std::env::var_os("HOME").map(|h| {
-            PathBuf::from(h).join(".wick").join("cef").join("wick-renderer")
-        }),
-        std::env::var_os("HOME").map(|h| {
-            PathBuf::from(h)
-                .join(".wick")
+        // Where `wick install cef` puts it. Only under a real HOME: the
+        // wick-home fallback for an unset HOME is a shared /tmp directory,
+        // and executing a renderer another user could plant there would be
+        // a privilege escalation.
+        real_home().map(|h| h.join(".wick").join("cef").join("wick-renderer")),
+        real_home().map(|h| {
+            h.join(".wick")
                 .join("cef")
                 .join("wick-renderer.app/Contents/MacOS/wick-renderer")
         }),
@@ -291,4 +402,25 @@ fn wireguard_active() -> bool {
     { std::path::Path::new("/sys/class/net/wg-wick").exists() }
     #[cfg(not(target_os = "linux"))]
     { false }
+}
+
+#[cfg(test)]
+mod ldd_tests {
+    use super::parse_ldd;
+
+    #[test]
+    fn separates_missing_libraries_from_version_errors() {
+        let out = "\
+\tlinux-vdso.so.1 (0x00007ffd)
+\tlibnss3.so => not found
+\tlibglib-2.0.so.0 => /lib/x86_64-linux-gnu/libglib-2.0.so.0 (0x00007f)
+\tlibasound.so.2 => not found
+\tlibnss3.so => not found
+/home/u/.wick/cef/libcef.so: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by /home/u/.wick/cef/libcef.so)
+";
+        let m = parse_ldd(out);
+        assert_eq!(m.libs, vec!["libasound.so.2", "libnss3.so"]);
+        assert_eq!(m.versions, vec!["GLIBC_2.38"]);
+        assert!(parse_ldd("\tlibc.so.6 => /lib/libc.so.6 (0x1)\n").is_empty());
+    }
 }

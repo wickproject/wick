@@ -2967,7 +2967,7 @@ dependencies = [
 
 [[package]]
 name = "wick"
-version = "0.13.4"
+version = "0.13.5"
 dependencies = [
  "anyhow",
  "axum",
@@ -2978,6 +2978,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rmcp",
  "robotstxt",
+ "rustls-native-certs",
  "schemars",
  "scraper",
  "serde",

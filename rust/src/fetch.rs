@@ -148,10 +148,28 @@ pub async fn fetch(
     // possible (non-TTY without WICK_AUTO_INSTALL_CEF=1, or install
     // failed).
     if render == RenderMode::Cef && !cef_installed {
-        if attempt_cef_install().await {
-            cef_installed = crate::cef::is_available();
+        // Present but unable to start: the error below says why, and a
+        // download wouldn't help.
+        if install_running() || !crate::cef::renderer_present() {
+            attempt_cef_install(true).await;
         }
+        // Re-check either way: another fetch or process may have finished
+        // installing (or the libraries) meanwhile.
+        cef_installed = crate::cef::is_available();
         if !cef_installed {
+            if crate::cef::renderer_present() {
+                anyhow::bail!(
+                    "render=cef requested but the CEF renderer can't start: system \
+                     libraries it needs are missing. Run `wick install cef` to see \
+                     the command that installs them."
+                );
+            }
+            if let Some(e) = LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+                anyhow::bail!(
+                    "render=cef requested but installing the CEF renderer failed: {e}\n\
+                     (Wick retries the install after 5 minutes; `wick install cef` retries now.)"
+                );
+            }
             anyhow::bail!(
                 "render=cef requested but the CEF renderer is not installed. \
                  Run `wick install cef` first, or set WICK_AUTO_INSTALL_CEF=1 \
@@ -380,12 +398,18 @@ pub async fn fetch(
         // command. Re-check availability since the user may have just
         // installed via the prompt above.
         if !crate::cef::is_available() {
-            let hint = format!(
-                "HTTP {status}\n\n\
-                 This site blocked the request. Install the CEF renderer\n\
-                 for JS rendering and advanced stealth:\n\n\
-                 wick install cef"
-            );
+            let hint = if install_running() {
+                format!("HTTP {status}\n\nThis site blocked the request. {CEF_INSTALLING}")
+            } else if crate::cef::renderer_present() {
+                format!("HTTP {status}\n\nThis site blocked the request. {CEF_LIBS_MISSING}")
+            } else {
+                format!(
+                    "HTTP {status}\n\n\
+                     This site blocked the request. Install the CEF renderer\n\
+                     for JS rendering and advanced stealth:\n\n\
+                     wick install cef"
+                )
+            };
             return Ok(FetchResult {
                 content: hint, title: None,
                 url: url.to_string(), status_code: status, timing_ms,
@@ -479,7 +503,13 @@ pub async fn fetch(
         && render != RenderMode::Cronet
         && !crate::cef::is_available()
     {
-        content.push_str(CEF_NEEDED_HINT);
+        if install_running() {
+            content.push_str(&format!("\n\n---\n*Note: this page returned a JavaScript-only shell. {CEF_INSTALLING}*\n"));
+        } else if crate::cef::renderer_present() {
+            content.push_str(&format!("\n\n---\n*Note: this page returned a JavaScript-only shell. {CEF_LIBS_MISSING}*\n"));
+        } else {
+            content.push_str(CEF_NEEDED_HINT);
+        }
     }
     let timing_ms = start.elapsed().as_millis() as u64;
     site_cache::record(host, "cronet", false, timing_ms);
@@ -548,6 +578,13 @@ const CEF_NEEDED_HINT: &str =
     "\n\n---\n*Note: this page returned a JavaScript-only shell. \
      Install the CEF renderer to read its rendered content:*\n\n    wick install cef\n";
 
+/// While an auto-install is running.
+const CEF_INSTALLING: &str = "The CEF renderer is being installed; retry in a few minutes to get the rendered page.";
+
+/// For a CEF renderer that's installed but can't start.
+const CEF_LIBS_MISSING: &str = "The CEF renderer is installed but missing system libraries. \
+     Run `wick install cef` to see the command that installs them.";
+
 /// Try to obtain a CEF render for `url`, installing CEF on demand if
 /// it's not already present and the user has consented (interactive TTY,
 /// or `WICK_AUTO_INSTALL_CEF=1` for headless CI). Returns `None` when
@@ -567,7 +604,7 @@ async fn cef_render_or_install(
         return None;
     }
     if !crate::cef::is_available() {
-        if !attempt_cef_install().await {
+        if !attempt_cef_install(false).await {
             return None;
         }
         if !crate::cef::is_available() {
@@ -577,32 +614,200 @@ async fn cef_render_or_install(
     cef_render_with_retry(url, wait_for_selector, use_residential).await.ok()
 }
 
+static LAST_INSTALL_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Auto-install state. The install itself runs in a detached task that
+/// records its own outcome, so a cancelled request can't lose it or let a
+/// second download start while it runs.
+static INSTALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static INSTALL_DONE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static LAST_INSTALL_FAILURE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// Serializes the decision to start an install (including the prompt).
+static INSTALL_START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const INSTALL_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 static USER_DECLINED_INSTALL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Decide whether to install CEF on first need, and run the installer
-/// if so. Returns true iff CEF is installed afterwards.
-async fn attempt_cef_install() -> bool {
-    use std::sync::atomic::Ordering;
-    if USER_DECLINED_INSTALL.load(Ordering::Relaxed) {
-        return false;
+/// Tries to make the CEF renderer available, installing it if policy
+/// allows. `wait`: whether to wait for an install another fetch already
+/// started (render=cef) or give up at once (auto mode falls back to
+/// Cronet). The fetch that starts an install always waits for it.
+/// What the install coordination talks to. Tests swap in fakes so the
+/// coordination (shared installs, waiting, cancellation, backoff) can be
+/// exercised without downloading anything.
+#[cfg(not(test))]
+mod install_seam {
+    pub fn available() -> bool {
+        crate::cef::is_available()
     }
-    let policy = cef_install_policy();
-    let consented = match policy {
+    pub fn present() -> bool {
+        crate::cef::renderer_present()
+    }
+    pub async fn install() -> anyhow::Result<()> {
+        crate::pro::activate(None).await
+    }
+    pub fn policy() -> super::InstallPolicy {
+        super::cef_install_policy()
+    }
+}
+
+#[cfg(test)]
+mod install_seam {
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    pub static AVAILABLE: AtomicBool = AtomicBool::new(false);
+    pub static INSTALLS: AtomicUsize = AtomicUsize::new(0);
+    pub static DELAY_MS: AtomicU64 = AtomicU64::new(0);
+    pub static FAIL: AtomicBool = AtomicBool::new(false);
+
+    pub fn available() -> bool {
+        AVAILABLE.load(Ordering::SeqCst)
+    }
+    pub fn present() -> bool {
+        AVAILABLE.load(Ordering::SeqCst)
+    }
+    pub async fn install() -> anyhow::Result<()> {
+        INSTALLS.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(DELAY_MS.load(Ordering::SeqCst))).await;
+        if FAIL.load(Ordering::SeqCst) {
+            anyhow::bail!("simulated install failure");
+        }
+        AVAILABLE.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+    pub fn policy() -> super::InstallPolicy {
+        super::InstallPolicy::Yes
+    }
+}
+
+async fn attempt_cef_install(wait: bool) -> bool {
+    use std::sync::atomic::Ordering;
+    // Installed but unable to start (missing system libraries): a download
+    // won't help, and the callers' hints say what will. (Not while an
+    // install is running: its files can appear before it's done.)
+    if !install_running() && install_seam::present() {
+        return install_seam::available();
+    }
+    loop {
+        if install_seam::available() {
+            return true;
+        }
+        if INSTALL_RUNNING.load(Ordering::Acquire) {
+            if !wait {
+                return false;
+            }
+            wait_for_install().await;
+            continue;
+        }
+        if install_blocked() {
+            return false;
+        }
+        let start = if wait {
+            INSTALL_START.lock().await
+        } else {
+            match INSTALL_START.try_lock() {
+                Ok(g) => g,
+                Err(_) => return false,
+            }
+        };
+        // Re-check under the lock: another request may have started or
+        // finished an install, or the user may have declined, meanwhile.
+        if INSTALL_RUNNING.load(Ordering::Acquire) || install_seam::available() {
+            continue;
+        }
+        if install_blocked() {
+            return false;
+        }
+        // The decision (including a prompt) and the install run in a
+        // detached task holding the start lock, so cancelling this request
+        // can't orphan a prompt or lose the install's result.
+        let started = tokio::spawn(decide_and_install(start)).await.unwrap_or(false);
+        if !started {
+            return false;
+        }
+        wait_for_install().await;
+        return install_seam::available();
+    }
+}
+
+/// True when policy says not to try now: the user declined, or the last
+/// attempt failed less than INSTALL_RETRY_AFTER ago.
+fn install_blocked() -> bool {
+    if USER_DECLINED_INSTALL.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let failed_at = *LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner());
+    failed_at.is_some_and(|t| t.elapsed() < INSTALL_RETRY_AFTER)
+}
+
+/// Asks (per policy) and, if allowed, starts the install in the background.
+/// Returns whether an install was started.
+async fn decide_and_install(start: tokio::sync::MutexGuard<'static, ()>) -> bool {
+    use std::sync::atomic::Ordering;
+    let consented = match install_seam::policy() {
         InstallPolicy::Yes => true,
-        InstallPolicy::No => return false,
-        InstallPolicy::Prompt => prompt_user_for_install(),
+        InstallPolicy::No => false,
+        // A blocking stdin read: keep it off the async workers.
+        InstallPolicy::Prompt => tokio::task::spawn_blocking(prompt_user_for_install).await.unwrap_or(false),
     };
     if !consented {
-        USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
+        if matches!(install_seam::policy(), InstallPolicy::Prompt) {
+            USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
+            *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
         return false;
     }
-    eprintln!("Installing CEF renderer (~200MB, one-time)...");
-    let installed = crate::pro::activate(None).await.is_ok();
-    if !installed {
-        eprintln!("CEF install failed. Continuing with Cronet-only fetch.");
+    INSTALL_RUNNING.store(true, Ordering::Release);
+    drop(start);
+    tokio::spawn(async {
+        /// Clears the running flag and wakes waiters however the install
+        /// ends, a panic or cancellation included (then it counts as a
+        /// failure).
+        struct Finish(Option<Option<String>>);
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                let error = self.0.take().unwrap_or_else(|| Some("the CEF install task did not finish".to_string()));
+                *LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner()) =
+                    error.as_ref().map(|_| std::time::Instant::now());
+                // Kept for the render=cef error: MCP clients don't show stderr.
+                *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = error;
+                INSTALL_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                INSTALL_DONE.notify_waiters();
+            }
+        }
+        let mut finish = Finish(None);
+        let error = match install_seam::install().await {
+            Ok(()) if install_seam::available() => None,
+            Ok(()) => Some(
+                "the installer finished but the renderer isn't usable; run `wick install cef` for details"
+                    .to_string(),
+            ),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        if let Some(e) = &error {
+            eprintln!("CEF install failed: {e}");
+            eprintln!("Continuing with Cronet-only fetch.");
+        }
+        finish.0 = Some(error);
+    });
+    true
+}
+
+/// True while an auto-install is running (for hints).
+fn install_running() -> bool {
+    INSTALL_RUNNING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Waits until no install is running.
+async fn wait_for_install() {
+    loop {
+        let done = INSTALL_DONE.notified();
+        tokio::pin!(done);
+        done.as_mut().enable();
+        if !INSTALL_RUNNING.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        done.await;
     }
-    installed
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1367,5 +1572,84 @@ mod tests {
         assert_eq!(RenderMode::from_str("auto"), RenderMode::Auto);
         assert_eq!(RenderMode::from_str(""), RenderMode::Auto);
         assert_eq!(RenderMode::from_str("garbage"), RenderMode::Auto);
+    }
+}
+
+#[cfg(test)]
+mod install_coordination_tests {
+    use super::install_seam::{AVAILABLE, DELAY_MS, FAIL, INSTALLS};
+    use super::*;
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::{Duration, Instant};
+
+    // The coordination state is global: run these one at a time.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn reset(delay_ms: u64, fail: bool) {
+        INSTALL_RUNNING.store(false, SeqCst);
+        USER_DECLINED_INSTALL.store(false, SeqCst);
+        *LAST_INSTALL_FAILURE.lock().unwrap() = None;
+        *LAST_INSTALL_ERROR.lock().unwrap() = None;
+        AVAILABLE.store(false, SeqCst);
+        INSTALLS.store(0, SeqCst);
+        DELAY_MS.store(delay_ms, SeqCst);
+        FAIL.store(fail, SeqCst);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_forced_requests_share_one_install() {
+        let _serial = SERIAL.lock().await;
+        reset(200, false);
+        let tasks: Vec<_> = (0..4).map(|_| tokio::spawn(attempt_cef_install(true))).collect();
+        for t in tasks {
+            assert!(t.await.unwrap(), "every waiting request sees the installed renderer");
+        }
+        assert_eq!(INSTALLS.load(SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn auto_mode_does_not_wait_for_a_running_install() {
+        let _serial = SERIAL.lock().await;
+        reset(400, false);
+        let starter = tokio::spawn(attempt_cef_install(true));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let t = Instant::now();
+        assert!(!attempt_cef_install(false).await);
+        assert!(t.elapsed() < Duration::from_millis(100), "auto mode returned at once");
+        assert!(starter.await.unwrap());
+        assert_eq!(INSTALLS.load(SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn cancelling_the_initiator_keeps_the_install() {
+        let _serial = SERIAL.lock().await;
+        reset(300, false);
+        let starter = tokio::spawn(attempt_cef_install(true));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        starter.abort();
+        // A later request waits for the same install instead of starting one.
+        assert!(attempt_cef_install(true).await);
+        assert_eq!(INSTALLS.load(SeqCst), 1);
+        assert!(!INSTALL_RUNNING.load(SeqCst));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_failure_backs_off_then_retries() {
+        let _serial = SERIAL.lock().await;
+        reset(0, true);
+        assert!(!attempt_cef_install(true).await);
+        assert_eq!(INSTALLS.load(SeqCst), 1);
+        let err = LAST_INSTALL_ERROR.lock().unwrap().clone().unwrap_or_default();
+        assert!(err.contains("simulated install failure"), "error kept for render=cef: {err}");
+        // Within the backoff: no new attempt.
+        assert!(!attempt_cef_install(true).await);
+        assert_eq!(INSTALLS.load(SeqCst), 1);
+        // After it: retried, and this time it works.
+        FAIL.store(false, SeqCst);
+        *LAST_INSTALL_FAILURE.lock().unwrap() =
+            Some(Instant::now() - INSTALL_RETRY_AFTER - Duration::from_secs(1));
+        assert!(attempt_cef_install(true).await);
+        assert_eq!(INSTALLS.load(SeqCst), 2);
+        assert!(LAST_INSTALL_ERROR.lock().unwrap().is_none());
     }
 }

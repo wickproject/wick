@@ -1,6 +1,6 @@
 [package]
 name = "wick"
-version = "0.13.4"
+version = "0.13.5"
 edition = "2021"
 description = "Browser-grade web access for AI agents"
 license = "MIT"
@@ -33,3 +33,8 @@ tower-http = { version = "0.6", features = ["cors"] }
 
 [build-dependencies]
 cc = "1.0"
+
+# The same root-certificate loader reqwest's rustls-tls-native-roots uses,
+# so `wick install cef` can tell when HTTPS would have no trusted roots.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustls-native-certs = "0.8"

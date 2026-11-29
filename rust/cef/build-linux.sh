@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2016 # '$ORIGIN' must reach the linker unexpanded
 # Build the CEF renderer and helper for Linux.
 # Downloads CEF if not already present.
 set -euo pipefail
@@ -10,6 +11,10 @@ CEF_VERSION="144.0.18+gc5b2ec2+chromium-144.0.7559.246"
 CEF_PLATFORM="linux64"
 CEF_DIR="cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal"
 CEF_URL="https://cef-builds.spotifycdn.com/cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal.tar.bz2"
+
+# libcef.so's own dependencies (dbus, cups, nss, X11...) are resolved on the
+# machine that runs the renderer, so the build host doesn't need them
+# (--allow-shlib-undefined).
 
 # Download CEF if needed
 if [ ! -d "$CEF_DIR" ]; then
@@ -27,6 +32,7 @@ gcc -o wick-renderer renderer_linux.c \
     -L"$CEF_DIR/Release" \
     -lcef \
     -Wl,-rpath,'$ORIGIN' \
+    -Wl,--allow-shlib-undefined \
     -pthread
 
 echo "Building wick-helper..."
@@ -36,6 +42,7 @@ gcc -o wick-helper helper_linux.c \
     -L"$CEF_DIR/Release" \
     -lcef \
     -Wl,-rpath,'$ORIGIN' \
+    -Wl,--allow-shlib-undefined \
     -pthread
 
 echo ""

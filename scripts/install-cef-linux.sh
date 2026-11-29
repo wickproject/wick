@@ -5,11 +5,13 @@
 # Framework) runtime and builds the wick-renderer/wick-helper helpers from
 # source. Required once per host to enable JavaScript rendering.
 #
+# For desktops and most servers, use `wick install cef` instead: it installs
+# the prebuilt renderer from the release into ~/.wick/cef without root. This
+# script is the system-wide /opt/wick setup for servers that also want
+# Xvfb and the residential WireGuard tunnel.
+#
 # Usage (from a wick checkout):
 #   sudo bash scripts/install-cef-linux.sh
-#
-# Or via `wick install cef`:
-#   wick install cef    # prints the one-liner to run
 #
 # Installs to /opt/wick/ with everything CEF needs.
 # For residential-IP tunnel setup, run: sudo wick-tunnel init
