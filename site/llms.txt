@@ -1,0 +1,39 @@
+# Wick
+
+> Wick is an open-source MCP server (and CLI) that gives AI agents browser-grade web access. It fetches pages through Chrome's real network stack (Cronet, so the TLS and HTTP/2 fingerprint is a real browser's) from the user's own machine and IP, and returns clean markdown. When a page is blocked or needs JavaScript, it falls back to a full Chromium renderer. MIT licensed, free, runs locally.
+
+Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudflare, Akamai or other bot challenge, a CAPTCHA, or a page that is empty without JavaScript. It is also a general-purpose fetch: HTML comes back as markdown, and plain-text files (READMEs, source code, JSON) come back as served.
+
+## Install
+
+- npm (macOS arm64, Linux x64): `npm install -g wick-mcp`, then `wick setup` to register it with Claude Code and Cursor
+- Homebrew (macOS): `brew tap wickproject/wick && brew install wick`, then `wick setup`
+- Any MCP client, by hand: command `wick`, args `["serve", "--mcp"]`
+- MCP registry name: `io.github.wickproject/wick`
+- JavaScript rendering (optional, macOS): `wick install cef`
+
+## Tools
+
+- `wick_fetch(url, format?, render?, wait_for_selector?, respect_robots?)`: read one URL. `format` is markdown (default), html or text. `render` is auto (default), cef (force Chromium, for JavaScript-heavy single-page apps) or cronet (never render). A 404 lists likely URLs on the same site.
+- `wick_search(query, num_results?)`: web search (DuckDuckGo). Returns titles, URLs and snippets; read results with `wick_fetch`.
+- `wick_crawl(url, max_depth?, max_pages?, path_filter?, format?, respect_robots?)`: follow same-site links and return each page as markdown. Good for documentation sites. Up to 50 pages, depth 5.
+- `wick_map(url, limit?, use_sitemap?, path_filter?, respect_robots?)`: list a site's URLs, from sitemap.xml first and then links. Up to 5,000.
+- `wick_fetch_to_file(url, path, respect_robots?)`: save the raw response (PDFs, images, archives) to a local file.
+- `wick_download(url, output_dir?, info_only?)`: download video or audio from YouTube, Reddit, X and 1,000+ sites (needs yt-dlp).
+- `wick_session(action)`: `clear` removes cookies and cache.
+- `wick_request_capability(task, tried?, failure?, url?)`: tell the Wick team about something you needed and Wick couldn't do. Describe the task, not the user.
+
+## Limits
+
+- `robots.txt` is respected by default. `respect_robots=false` overrides it, and the user takes responsibility.
+- Requests come from the user's own IP, so per-IP rate limits and geo-restrictions apply.
+- Prebuilt binaries: macOS arm64 and Linux x64. Chromium rendering: macOS arm64.
+- Anonymous usage telemetry (host, success, timing) helps improve Wick. Opt out with `WICK_TELEMETRY=0`.
+
+## Links
+
+- [Source and README](https://github.com/wickproject/wick)
+- [Docs](https://getwick.dev/docs.html)
+- [npm package](https://www.npmjs.com/package/wick-mcp)
+- [Fixing 403 Forbidden in Claude Code](https://getwick.dev/blog/how-to-fix-403-forbidden-in-claude-code.html)
+- [Public fetch success stats](https://getwick.dev/stats.html)
