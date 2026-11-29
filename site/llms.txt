@@ -6,9 +6,9 @@ Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudf
 
 ## Install
 
-- npm (macOS arm64, Linux x64; Node 18+): `npm install -g wick-mcp`, then `wick setup`
+- npm (macOS arm64, Linux x64 with glibc 2.31+; Node 18+): `npm install -g wick-mcp`, then `wick setup`
 - Homebrew (macOS): `brew tap wickproject/wick && brew install wick`, then `wick setup`
-- Linux (apt): `curl -fsSL https://wickproject.github.io/wick/apt/install.sh | bash`, then `wick setup`
+- Linux x64 without Node: unpack `https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz` into a directory, put its `wick` on the PATH (keep `libcronet.so` beside it; symlinking works), then `wick setup`
 - `wick setup` registers Wick with Claude Code through `claude mcp add`. If the `claude` CLI isn't installed or `claude mcp add` fails, it writes `~/.claude.json` and, if Cursor is installed, `~/.cursor/mcp.json`.
 - Other MCP clients: run `wick serve --mcp` over stdio. Use the absolute path from `which wick` as the command, because GUI-launched clients often lack Homebrew or Node on their PATH. For an npm install, the command is the absolute path to `node` with the absolute path of the `wick` launcher as the first argument.
 - MCP registry name: `io.github.wickproject/wick`

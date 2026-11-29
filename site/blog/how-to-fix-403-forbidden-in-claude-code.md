@@ -41,13 +41,7 @@ brew tap wickproject/wick && brew install wick
 wick setup
 ```
 
-**Linux:**
-```bash
-curl -fsSL https://wickproject.github.io/wick/apt/install.sh | bash
-wick setup
-```
-
-**npm (any platform):**
+**npm (macOS arm64, Linux x64 with glibc 2.31+):**
 ```bash
 npm install -g wick-mcp
 wick setup

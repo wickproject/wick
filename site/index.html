@@ -1173,7 +1173,7 @@ footer{padding:40px 40px;border-top:1px solid var(--line);}
 
     <div class="tab-bar reveal d1">
       <button class="tab active" data-tab="macos">macOS</button>
-      <button class="tab" data-tab="linux">Linux (apt)</button>
+      <button class="tab" data-tab="linux">Linux</button>
       <button class="tab" data-tab="npm">npm</button>
     </div>
     <div class="tab-panes reveal d1">
@@ -1195,12 +1195,14 @@ footer{padding:40px 40px;border-top:1px solid var(--line);}
 
       <div class="tab-pane" id="pane-linux">
         <div class="step"><div class="step-num">01</div><div>
-          <h4>One-line installer</h4>
-          <code class="inline">curl -fsSL https://wickproject.github.io/wick/apt/install.sh | bash</code>
-          <p style="margin-top:14px;font-size:12.5px;color:var(--mute);">Or add the APT repo manually:</p>
-<pre>echo "deb [trusted=yes] https://wickproject.github.io/wick/apt stable main" \
-  | sudo tee /etc/apt/sources.list.d/wick.list
-sudo apt update && sudo apt install wick</pre>
+          <h4>Install (x64, glibc 2.31+)</h4>
+          <code class="inline">npm install -g wick-mcp</code>
+          <p style="margin-top:14px;font-size:12.5px;color:var(--mute);">Or without Node:</p>
+<pre>mkdir -p ~/.local/lib/wick ~/.local/bin
+curl -fsSL https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz \
+  | tar xz -C ~/.local/lib/wick
+ln -sf ~/.local/lib/wick/wick ~/.local/bin/wick
+export PATH="$HOME/.local/bin:$PATH"   # this shell; add to ~/.profile to keep it</pre>
         </div></div>
         <div class="step"><div class="step-num">02</div><div>
           <h4>Configure</h4>
@@ -1215,7 +1217,7 @@ sudo apt update && sudo apt install wick</pre>
       <div class="tab-pane" id="pane-npm">
         <div class="step"><div class="step-num">01</div><div>
           <h4>Install via npm</h4>
-          <p>Works anywhere Node.js does.</p>
+          <p>macOS arm64 and Linux x64 (glibc 2.31+).</p>
           <code class="inline">npm install -g wick-mcp</code>
         </div></div>
         <div class="step"><div class="step-num">02</div><div>
