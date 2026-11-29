@@ -371,13 +371,19 @@ async fn main() -> Result<()> {
                 pro::activate(None).await
             }
         },
-        Command::Status => pro::status().await,
+        Command::Status => {
+            pro::CLI_INSTALL.store(true, std::sync::atomic::Ordering::Relaxed);
+            pro::status().await
+        }
         Command::Pro { action } => match action {
             ProAction::Activate { key } => {
                 pro::CLI_INSTALL.store(true, std::sync::atomic::Ordering::Relaxed);
                 pro::activate(key).await
             }
-            ProAction::Status => pro::status().await,
+            ProAction::Status => {
+                pro::CLI_INSTALL.store(true, std::sync::atomic::Ordering::Relaxed);
+                pro::status().await
+            }
         },
         Command::Version => {
             let cef_status = if cef::is_available() { " + CEF" } else { "" };

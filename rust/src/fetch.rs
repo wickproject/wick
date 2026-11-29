@@ -594,6 +594,16 @@ async fn attempt_cef_install() -> bool {
     if USER_DECLINED_INSTALL.load(Ordering::Relaxed) {
         return false;
     }
+    // Installed but unable to start (missing system libraries): a download
+    // won't help. Say what will, once, and don't offer one.
+    if crate::cef::renderer_present() {
+        eprintln!(
+            "The CEF renderer is installed but missing system libraries. \
+             Run `wick install cef` to see the command that installs them."
+        );
+        USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
+        return false;
+    }
     let policy = cef_install_policy();
     let consented = match policy {
         InstallPolicy::Yes => true,

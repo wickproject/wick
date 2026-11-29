@@ -61,7 +61,14 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
             // In MCP mode stdin/stdout carry JSON-RPC: keep the installer
             // off both. The CLI keeps its normal terminal output.
             .stdin(if crate::analytics::is_mcp() { std::process::Stdio::null() } else { std::process::Stdio::inherit() })
-            .stdout(if crate::analytics::is_mcp() { std::process::Stdio::from(std::io::stderr()) } else { std::process::Stdio::inherit() })
+            // Same rule as say!: stdout only for `wick install cef` itself.
+            .stdout(
+                if CLI_INSTALL.load(std::sync::atomic::Ordering::Relaxed) && !crate::analytics::is_mcp() {
+                    std::process::Stdio::inherit()
+                } else {
+                    std::process::Stdio::from(std::io::stderr())
+                },
+            )
             .status()?;
         if !status.success() {
             say!("Auto-install failed. Run manually:");
@@ -100,9 +107,20 @@ mod linux {
         // Held for the whole install; another wick process waits here (at
         // most as long as the download's timeout).
         let lock = std::fs::File::create(home.join("cef.lock"))?;
-        if lock.try_lock().is_err() {
-            say!("Waiting for another wick process to finish installing the CEF renderer...");
-            lock.lock().context("locking the CEF install")?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                say!("Waiting for another wick process to finish installing the CEF renderer...");
+                lock.lock().context("locking the CEF install")?;
+            }
+            Err(e) => return Err(anyhow::anyhow!("locking the CEF install: {e}")),
+        }
+        // An install interrupted mid-swap leaves the previous renderer only
+        // in .cef-old: put it back before cleaning up.
+        let ours = home.join("cef");
+        let old = home.join(".cef-old");
+        if !ours.exists() && old.join("wick-renderer").is_file() {
+            let _ = std::fs::rename(&old, &ours);
         }
         // Leftovers from installs that were interrupted (Ctrl-C, SIGKILL).
         for entry in std::fs::read_dir(&home)?.flatten() {
@@ -112,15 +130,16 @@ mod linux {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
-        // Installed already: ours for this version, or one installed
-        // elsewhere (/opt/wick). Ours from another version is replaced, so
-        // an upgrade brings a matching renderer.
-        let ours = home.join("cef");
+        // Already installed: kept unless it's a bundle this installer put
+        // in ~/.wick/cef for a different wick version (then an upgrade
+        // brings a matching one). A renderer installed elsewhere (/opt/wick)
+        // or built by hand (no WICK_VERSION) is left alone.
         let version_file = ours.join("WICK_VERSION");
         if crate::cef::renderer_present() {
-            let elsewhere = crate::cef::renderer_dir().is_some_and(|d| d != ours);
-            let current = std::fs::read_to_string(&version_file).is_ok_and(|v| v.trim() == ref_name);
-            if elsewhere || current {
+            let ours_in_use = crate::cef::renderer_dir().is_some_and(|d| d == ours);
+            let installed = std::fs::read_to_string(&version_file).ok();
+            let outdated = ours_in_use && installed.as_deref().is_some_and(|v| v.trim() != ref_name);
+            if !outdated {
                 say!("CEF renderer already installed.");
                 return check_libs();
             }
@@ -196,6 +215,7 @@ mod linux {
         // Swap the new directory in, replacing a broken or older install.
         let dest = home.join("cef");
         let old = home.join(".cef-old");
+        let _ = std::fs::remove_dir_all(&old);
         if dest.exists() {
             std::fs::rename(&dest, &old)?;
         }
@@ -320,7 +340,7 @@ mod linux {
 
 /// Show CEF renderer install status.
 pub async fn status() -> Result<()> {
-    if crate::cef::is_available() {
+    if crate::cef::renderer_present() {
         println!("Wick: unified open source (MIT)");
         println!("CEF renderer: installed");
         #[cfg(target_os = "linux")]
