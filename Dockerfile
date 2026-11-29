@@ -1,18 +1,20 @@
-# Wick MCP server (stdio). Installs the prebuilt Linux release, which runs on
-# glibc 2.31+, so the image needs no Rust toolchain.
+# Wick MCP server (stdio). Installs the prebuilt Linux release (amd64 or
+# arm64, glibc 2.31+), so the image needs no Rust toolchain.
 #   docker build -t wick .
 #   docker run -i --rm wick            # MCP over stdin/stdout
 FROM debian:bookworm-slim
 
 ARG WICK_VERSION=latest
+# Set by BuildKit to the platform being built (amd64 or arm64).
+ARG TARGETARCH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /opt/wick \
  && if [ "$WICK_VERSION" = latest ]; then \
-      url=https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz; \
+      url=https://github.com/wickproject/wick/releases/latest/download/wick-linux-${TARGETARCH:-amd64}.tar.gz; \
     else \
-      url=https://github.com/wickproject/wick/releases/download/v${WICK_VERSION}/wick-linux-amd64.tar.gz; \
+      url=https://github.com/wickproject/wick/releases/download/v${WICK_VERSION}/wick-linux-${TARGETARCH:-amd64}.tar.gz; \
     fi \
  && curl -fsSL "$url" | tar xz -C /opt/wick \
  && ln -s /opt/wick/wick /usr/local/bin/wick \

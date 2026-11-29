@@ -88,6 +88,32 @@ jobs:
       - name: Verify
         run: rust/target/debug/wick --help
 
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    container: rust:1-bullseye@sha256:4730e387a220a08a365c77da3096544dde214f9d796c16284d4be45438cad4a9
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Download libcronet.so (Linux arm64)
+        run: bash scripts/download-cronet-linux.sh
+        working-directory: rust
+
+      - name: Build (Cronet)
+        run: cargo build --features cronet
+        working-directory: rust
+
+      - name: Check the binary runs on glibc 2.31
+        run: |
+          bash scripts/check-linux-binary.sh 2.31 rust/target/debug/wick rust/lib/linux_arm64/libcronet.so
+          cp rust/lib/linux_arm64/libcronet.so rust/target/debug/
+          rust/target/debug/wick version
+
   test:
     runs-on: ubuntu-latest
     steps:

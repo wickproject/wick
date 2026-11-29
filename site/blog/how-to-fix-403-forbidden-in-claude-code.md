@@ -41,7 +41,7 @@ brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew 
 wick setup
 ```
 
-**npm (macOS arm64, Linux x64 with glibc 2.31+):**
+**npm (macOS arm64, Linux x64/arm64 with glibc 2.31+):**
 ```bash
 npm install -g wick-mcp
 wick setup

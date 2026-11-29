@@ -29,15 +29,15 @@ brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew 
 wick setup
 ```
 
-**Linux x64 (glibc 2.31+: Debian 11, Ubuntu 20.04 or newer), without Node:**
+**Linux x64 or arm64 (glibc 2.31+: Debian 11, Ubuntu 20.04 or newer), without Node:**
 ```bash
 mkdir -p ~/.local/lib/wick ~/.local/bin
-curl -fsSL https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz | tar xz -C ~/.local/lib/wick
+curl -fsSL https://github.com/wickproject/wick/releases/latest/download/wick-linux-$(uname -m | sed "s/x86_64/amd64/;s/aarch64/arm64/").tar.gz | tar xz -C ~/.local/lib/wick
 ln -sf ~/.local/lib/wick/wick ~/.local/bin/wick
 ~/.local/bin/wick setup   # add ~/.local/bin to your PATH if it is not already
 ```
 
-**npm (macOS arm64, Linux x64 with glibc 2.31+):**
+**npm (macOS arm64, Linux x64/arm64 with glibc 2.31+):**
 ```bash
 npm install -g wick-mcp
 wick setup

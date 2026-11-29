@@ -6,9 +6,9 @@ Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudf
 
 ## Install
 
-- npm (macOS arm64, Linux x64 with glibc 2.31+; Node 18+): `npm install -g wick-mcp`, then `wick setup`
+- npm (macOS arm64, Linux x64/arm64 with glibc 2.31+; Node 18+): `npm install -g wick-mcp`, then `wick setup`
 - Homebrew (macOS): `brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick`, then `wick setup`
-- Linux x64 without Node: unpack `https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz` into a directory, put its `wick` on the PATH (keep `libcronet.so` beside it; symlinking works), then `wick setup`
+- Linux x64 or arm64 without Node: unpack `https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz` (or `wick-linux-arm64.tar.gz`) into a directory, put its `wick` on the PATH (keep `libcronet.so` beside it; symlinking works), then `wick setup`
 - `wick setup` registers Wick with Claude Code through `claude mcp add`. If the `claude` CLI isn't installed or `claude mcp add` fails, it writes `~/.claude.json` and, if Cursor is installed, `~/.cursor/mcp.json`.
 - Other MCP clients: run `wick serve --mcp` over stdio. Use the absolute path from `which wick` as the command, because GUI-launched clients often lack Homebrew or Node on their PATH. For an npm install, the command is the absolute path to `node` with the absolute path of the `wick` launcher as the first argument.
 - MCP registry name: `io.github.wickproject/wick`
@@ -31,7 +31,7 @@ Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudf
 - Requests come from the user's own IP, so per-IP rate limits and geo-restrictions apply.
 - A SOCKS5 proxy (`--proxy` or `WICK_PROXY`) applies to Cronet fetches. Pages rendered by CEF don't use `--proxy`; on Linux they use `WICK_PROXY`, and on macOS they don't use Wick's proxy settings. To keep `wick_fetch` on the proxy, pass `render=cronet` (the optional CAPTCHA solvers can still reach a challenge page outside it); `wick_crawl` and `wick_map` may render with CEF. `wick_download` needs yt-dlp's own proxy settings.
 - Wick periodically (about daily) downloads an updated known-sites list from releases.getwick.dev, unless telemetry is off.
-- Prebuilt binaries: macOS arm64 and Linux x64.
+- Prebuilt binaries: macOS arm64, Linux x64 and Linux arm64. The Chromium renderer: macOS arm64 and Linux x64.
 - Anonymous usage telemetry, including: per fetch, the hostname, strategy, HTTP status, success, timing, calling tool, retry flag, version and OS; daily pings with version and OS; the sender's country (from the IP); and `wick_request_capability` reports. No full URLs or page content are stored, and the sender's IP address isn't either (a target host that is an IP address is stored as the host). Opt out with `WICK_TELEMETRY=0` or by creating `~/.wick/no-telemetry`. Details: https://getwick.dev/docs.html#telemetry
 
 ## Links

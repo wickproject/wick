@@ -70,7 +70,7 @@ brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew 
 wick setup
 ```
 
-**npm (macOS arm64, Linux x64 with glibc 2.31+):**
+**npm (macOS arm64, Linux x64/arm64 with glibc 2.31+):**
 ```bash
 npm install -g wick-mcp
 wick setup
@@ -90,7 +90,7 @@ There are other tools in this space — Firecrawl, Bright Data MCP, Browserbase,
 
 **Free forever.** The core tool is open source and costs nothing. It runs entirely on your hardware. No usage limits, no trial period, no credit card.
 
-**Works where you work.** macOS (Apple silicon) and Linux x64, any MCP client. Homebrew, npm, or the Linux tarball.
+**Works where you work.** macOS (Apple silicon) and Linux (x64, arm64), any MCP client. Homebrew, npm, or the Linux tarball.
 
 | | Wick | Firecrawl | Bright Data | Browserbase | Playwright MCP |
 |---|---|---|---|---|---|
