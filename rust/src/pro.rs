@@ -200,6 +200,10 @@ mod linux {
         if !base.starts_with("https://") {
             return Ok(());
         }
+        // A custom trust store (the TLS client honors these, as OpenSSL does).
+        if ["SSL_CERT_FILE", "SSL_CERT_DIR"].iter().any(|v| std::env::var_os(v).is_some_and(|p| !p.is_empty())) {
+            return Ok(());
+        }
         let stores = [
             "/etc/ssl/certs/ca-certificates.crt",
             "/etc/pki/tls/certs/ca-bundle.crt",
