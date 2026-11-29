@@ -222,12 +222,12 @@
 <p><strong>Linux</strong> (apt):</p>
 <pre><code><span class="cmd">curl</span> <span class="flag">-fsSL</span> https://wickproject.github.io/wick/apt/install.sh <span class="cmd">|</span> bash</code></pre>
 
-<p><strong>Any platform</strong> (npm):</p>
+<p><strong>macOS arm64 or Linux x64</strong> (npm):</p>
 <pre><code><span class="cmd">npm install -g</span> wick-mcp</code></pre>
 
 <h3>2. Configure</h3>
 <pre><code><span class="cmd">wick setup</span></code></pre>
-<p>Auto-detects Claude Code, Cursor, and other MCP clients. Writes the config for you.</p>
+<p>Registers Wick with Claude Code (and with Cursor when it writes config files directly). Writes the config for you.</p>
 
 <h3>3. Fetch</h3>
 <p>Ask your agent to read a webpage. It will use <code>wick_fetch</code> automatically.</p>
@@ -279,7 +279,7 @@ the wick_search tool.</code></pre>
 
 <p>Config file locations:</p>
 <ul>
-  <li><strong>Claude Code:</strong> <code>~/.claude/claude_desktop_config.json</code></li>
+  <li><strong>Claude Code:</strong> <code>~/.claude.json</code> (or run <code>wick setup</code>, which registers absolute paths)</li>
   <li><strong>Cursor:</strong> <code>~/.cursor/mcp.json</code></li>
 </ul>
 

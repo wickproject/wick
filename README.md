@@ -1,5 +1,7 @@
 # Wick
 
+[![wickproject/wick MCP server](https://glama.ai/mcp/servers/wickproject/wick/badges/score.svg)](https://glama.ai/mcp/servers/wickproject/wick)
+
 **Browser-grade web access for AI agents.** [Docs](https://getwick.dev/docs.html) | [Blog](https://getwick.dev/blog/wick-0-6-crawl-and-100-percent.html) | [getwick.dev](https://getwick.dev)
 
 Your AI agent gets blocked on the web. Wick fixes that.
@@ -33,7 +35,7 @@ curl -fsSL https://wickproject.github.io/wick/apt/install.sh | bash
 wick setup
 ```
 
-**npm (any platform):**
+**npm (macOS arm64, Linux x64):**
 ```bash
 npm install -g wick-mcp
 wick setup
