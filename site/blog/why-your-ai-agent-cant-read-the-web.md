@@ -90,7 +90,7 @@ There are other tools in this space — Firecrawl, Bright Data MCP, Browserbase,
 
 **Free forever.** The core tool is open source and costs nothing. It runs entirely on your hardware. No usage limits, no trial period, no credit card.
 
-**Works where you work.** macOS and Linux, any MCP client. Homebrew, npm, or the Linux tarball.
+**Works where you work.** macOS (Apple silicon) and Linux x64, any MCP client. Homebrew, npm, or the Linux tarball.
 
 | | Wick | Firecrawl | Bright Data | Browserbase | Playwright MCP |
 |---|---|---|---|---|---|
@@ -113,7 +113,7 @@ A browser-grade TLS fingerprint covers most of the web, but some sites only rend
 - Residential IP tunneling via WireGuard
 - Wait-for-selector polling so SPA timelines arrive before capture
 
-One command to add it: `wick install cef`. Wick auto-detects JavaScript-required pages and escalates transparently — no flag changes in your existing code.
+One command to add it on macOS arm64: `wick install cef`. Wick auto-detects JavaScript-required pages and escalates transparently — no flag changes in your existing code.
 
 All of this is free and open source (MIT). For teams in financial data, competitive intelligence, compliance, or market research who want hands-on help wiring Wick into a larger system, [reach out](mailto:hello@getwick.dev) — happy to talk shape rather than sell tiers.
 

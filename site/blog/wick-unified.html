@@ -117,7 +117,7 @@ brew tap wickproject/wick && brew install wick
 # npm (macOS arm64, Linux x64 with glibc 2.31+)
 npm install -g wick-mcp
 
-# Then add the CEF renderer for JS rendering
+# Then, on macOS arm64, add the CEF renderer for JS rendering
 wick install cef</code></pre>
 
 <p>CEF is a ~200MB separate download because most users don't need it and baking it into the binary would bloat the core install. Adaptive fallback handles the escalation automatically.</p>
@@ -125,7 +125,7 @@ wick install cef</code></pre>
 <h2>What this means for you</h2>
 
 <ul>
-<li><strong>If you were on the free tier:</strong> you now have access to everything. Just run <code>wick install cef</code> once to add JS rendering.</li>
+<li><strong>If you were on the free tier:</strong> you now have access to everything. On macOS arm64, just run <code>wick install cef</code> once to add JS rendering.</li>
 <li><strong>If you were considering Pro:</strong> you don't need to. It's free.</li>
 <li><strong>If you've contributed or want to:</strong> the stealth patches and CEF integration are now in the public repo. Pull requests welcome.</li>
 </ul>
