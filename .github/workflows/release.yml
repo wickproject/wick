@@ -143,7 +143,8 @@ jobs:
         run: |
           bash rust/cef/package-linux.sh wick-renderer-linux-amd64.tar.gz
           bash scripts/check-linux-binary.sh 2.31 rust/cef/wick-renderer rust/cef/wick-helper
-          bash scripts/check-linux-binary.sh --glibc-only 2.31 rust/cef/cef_binary_*_linux64_minimal/Release/libcef.so
+          cef_version=$(sed -n 's/^CEF_VERSION="\(.*\)"$/\1/p' rust/cef/build-linux.sh)
+          bash scripts/check-linux-binary.sh --glibc-only 2.31 "rust/cef/cef_binary_${cef_version}_linux64_minimal/Release/libcef.so"
           sha256sum wick-renderer-linux-amd64.tar.gz | cut -d' ' -f1 > wick-renderer-linux-amd64.tar.gz.sha256
 
       - name: Upload artifacts

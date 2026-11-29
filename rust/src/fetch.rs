@@ -152,6 +152,13 @@ pub async fn fetch(
             cef_installed = crate::cef::is_available();
         }
         if !cef_installed {
+            if crate::cef::renderer_present() {
+                anyhow::bail!(
+                    "render=cef requested but the CEF renderer can't start: system \
+                     libraries it needs are missing. Run `wick install cef` to see \
+                     the command that installs them."
+                );
+            }
             anyhow::bail!(
                 "render=cef requested but the CEF renderer is not installed. \
                  Run `wick install cef` first, or set WICK_AUTO_INSTALL_CEF=1 \

@@ -12,7 +12,7 @@ set -euo pipefail
 glibc_only=
 if [ "${1:-}" = --glibc-only ]; then glibc_only=1; shift; fi
 if [ "$#" -lt 2 ] || ! [[ "$1" =~ ^[0-9]+\.[0-9]+$ ]]; then
-  echo "usage: $0 MAX_GLIBC FILE..." >&2; exit 2
+  echo "usage: $0 [--glibc-only] MAX_GLIBC FILE..." >&2; exit 2
 fi
 max=$1; shift
 command -v objdump >/dev/null || { echo "objdump not found (install binutils)" >&2; exit 1; }

@@ -224,8 +224,64 @@ fn kill_daemon() {
     }
 }
 
+/// True when a renderer is installed and, on Linux, the system libraries
+/// libcef.so needs are present (otherwise it can't start).
 pub fn is_available() -> bool {
+    find_renderer().is_ok() && libs_ok()
+}
+
+/// True when renderer files exist, whether or not they can start.
+#[allow(dead_code)]
+pub fn renderer_present() -> bool {
     find_renderer().is_ok()
+}
+
+/// HOME as an absolute path. An empty or relative HOME would make the
+/// renderer path relative to the working directory, where anyone could
+/// plant one; the /tmp fallback Wick uses for data is shared, so it isn't
+/// used for executables either.
+pub(crate) fn real_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+/// Linux: libraries libcef.so needs that the system lacks (`ldd`), or None
+/// when it couldn't be checked.
+#[cfg(target_os = "linux")]
+pub fn missing_libs() -> Option<Vec<String>> {
+    let dir = find_renderer().ok()?.parent()?.to_path_buf();
+    let out = Command::new("ldd").arg(dir.join("libcef.so")).stdin(Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut missing: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.contains("not found"))
+        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+        .collect();
+    missing.sort();
+    missing.dedup();
+    Some(missing)
+}
+
+/// Cached: a pass sticks; a failure is rechecked after a minute, so a
+/// long-running server notices libraries installed meanwhile.
+#[cfg(target_os = "linux")]
+fn libs_ok() -> bool {
+    static LAST: Mutex<Option<(bool, std::time::Instant)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((ok, at)) = *last {
+        if ok || at.elapsed() < Duration::from_secs(60) {
+            return ok;
+        }
+    }
+    let ok = missing_libs().is_none_or(|m| m.is_empty());
+    *last = Some((ok, std::time::Instant::now()));
+    ok
+}
+
+#[cfg(not(target_os = "linux"))]
+fn libs_ok() -> bool {
+    true
 }
 
 /// The directory holding the renderer that would be used, if any.
@@ -258,12 +314,9 @@ fn find_renderer() -> Result<PathBuf> {
         // wick-home fallback for an unset HOME is a shared /tmp directory,
         // and executing a renderer another user could plant there would be
         // a privilege escalation.
-        std::env::var_os("HOME").map(|h| {
-            PathBuf::from(h).join(".wick").join("cef").join("wick-renderer")
-        }),
-        std::env::var_os("HOME").map(|h| {
-            PathBuf::from(h)
-                .join(".wick")
+        real_home().map(|h| h.join(".wick").join("cef").join("wick-renderer")),
+        real_home().map(|h| {
+            h.join(".wick")
                 .join("cef")
                 .join("wick-renderer.app/Contents/MacOS/wick-renderer")
         }),

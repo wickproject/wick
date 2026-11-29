@@ -4,12 +4,21 @@
 
 use anyhow::Result;
 
-/// Prints to stdout from the CLI, but to stderr inside `wick serve --mcp`,
-/// where stdout is the JSON-RPC channel (an install can run mid-session
-/// via WICK_AUTO_INSTALL_CEF).
+/// Set by `wick install cef` / `wick pro activate`: their stdout is the
+/// install report. Anywhere else (an auto-install during `wick fetch`,
+/// whose stdout is the page, or `wick serve --mcp`, where it's JSON-RPC)
+/// install output goes to stderr.
+pub static CLI_INSTALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 macro_rules! say {
     ($($arg:tt)*) => {
-        if crate::analytics::is_mcp() { eprintln!($($arg)*) } else { println!($($arg)*) }
+        if $crate::pro::CLI_INSTALL.load(std::sync::atomic::Ordering::Relaxed)
+            && !crate::analytics::is_mcp()
+        {
+            println!($($arg)*)
+        } else {
+            eprintln!($($arg)*)
+        }
     };
 }
 
@@ -73,7 +82,7 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
 mod linux {
     use anyhow::{bail, Context, Result};
     use std::io::Write;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::{Command, Stdio};
     use std::sync::Mutex;
 
@@ -82,25 +91,19 @@ mod linux {
     pub fn install(ref_name: &str) -> Result<()> {
         let _guard = IN_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
         // Never install executables under the shared /tmp fallback that
-        // wick_home() uses without HOME (see cef::find_renderer).
-        if std::env::var_os("HOME").is_none_or(|h| h.is_empty()) {
-            bail!("HOME is not set; set it so the CEF renderer installs into ~/.wick/cef");
-        }
-        let home = crate::analytics::wick_home();
-        std::fs::create_dir_all(&home)?;
-        // Held for the whole install; another wick process waits here.
-        let lock = std::fs::File::create(home.join("cef.lock"))?;
-        lock.lock().context("locking the CEF install")?;
-        if crate::cef::is_available() {
-            say!("CEF renderer already installed.");
-            return check_libs();
-        }
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "amd64",
-            other => bail!(
-                "no prebuilt CEF renderer for Linux {other}; build one with rust/cef/build-linux.sh"
-            ),
+        // wick_home() uses without a usable HOME (see cef::real_home).
+        let Some(real_home) = crate::cef::real_home() else {
+            bail!("HOME is not set to an absolute path; set it so the CEF renderer installs into ~/.wick/cef");
         };
+        let home = real_home.join(".wick");
+        std::fs::create_dir_all(&home)?;
+        // Held for the whole install; another wick process waits here (at
+        // most as long as the download's timeout).
+        let lock = std::fs::File::create(home.join("cef.lock"))?;
+        if lock.try_lock().is_err() {
+            say!("Waiting for another wick process to finish installing the CEF renderer...");
+            lock.lock().context("locking the CEF install")?;
+        }
         // Leftovers from installs that were interrupted (Ctrl-C, SIGKILL).
         for entry in std::fs::read_dir(&home)?.flatten() {
             let name = entry.file_name();
@@ -109,6 +112,26 @@ mod linux {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
+        // Installed already: ours for this version, or one installed
+        // elsewhere (/opt/wick). Ours from another version is replaced, so
+        // an upgrade brings a matching renderer.
+        let ours = home.join("cef");
+        let version_file = ours.join("WICK_VERSION");
+        if crate::cef::renderer_present() {
+            let elsewhere = crate::cef::renderer_dir().is_some_and(|d| d != ours);
+            let current = std::fs::read_to_string(&version_file).is_ok_and(|v| v.trim() == ref_name);
+            if elsewhere || current {
+                say!("CEF renderer already installed.");
+                return check_libs();
+            }
+            say!("Updating the CEF renderer to {ref_name}...");
+        }
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "amd64",
+            other => bail!(
+                "no prebuilt CEF renderer for Linux {other}; build one with rust/cef/build-linux.sh"
+            ),
+        };
         let name = format!("wick-renderer-linux-{arch}.tar.gz");
         // WICK_CEF_DOWNLOAD_BASE overrides the release URL (tests).
         let base = std::env::var("WICK_CEF_DOWNLOAD_BASE").unwrap_or_else(|_| {
@@ -119,14 +142,17 @@ mod linux {
         let result = fetch_and_unpack(&base, &name, &tmp, &home);
         let _ = std::fs::remove_dir_all(&tmp);
         result?;
-        say!("CEF renderer installed in {}.", home.join("cef").display());
+        let _ = std::fs::write(&version_file, format!("{ref_name}\n"));
+        say!("CEF renderer installed in {}.", ours.display());
         check_libs()
     }
 
     fn client() -> Result<reqwest::blocking::Client> {
         Ok(reqwest::blocking::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(30))
-            .timeout(None)
+            // Bounds a stalled download, which holds the install lock: 30
+            // minutes covers 130 MB at about 75 KB/s.
+            .timeout(std::time::Duration::from_secs(30 * 60))
             .user_agent(concat!("wick/", env!("CARGO_PKG_VERSION")))
             .build()?)
     }
@@ -167,8 +193,7 @@ mod linux {
         if !ok || !tmp.join("cef").join("wick-renderer").is_file() {
             bail!("{name} did not unpack to a cef/ directory with wick-renderer");
         }
-        // Swap the new directory in. Only reached when no working renderer
-        // was found, so anything at dest is a broken earlier install.
+        // Swap the new directory in, replacing a broken or older install.
         let dest = home.join("cef");
         let old = home.join(".cef-old");
         if dest.exists() {
@@ -255,24 +280,13 @@ mod linux {
         if t64_era() { new } else { old }.to_string()
     }
 
-    fn libcef() -> Option<PathBuf> {
-        crate::cef::renderer_dir().map(|d| d.join("libcef.so"))
-    }
-
     /// Fails, after saying what to install, when libcef.so's system
     /// libraries aren't all present.
     pub fn check_libs() -> Result<()> {
-        let Some(libcef) = libcef() else { return Ok(()) };
-        let Ok(out) = Command::new("ldd").arg(&libcef).stdin(Stdio::null()).output() else {
+        let Some(missing) = crate::cef::missing_libs() else {
+            say!("Couldn't check CEF's system libraries (is ldd installed?).");
             return Ok(());
         };
-        let mut missing: Vec<String> = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|l| l.contains("not found"))
-            .filter_map(|l| l.split_whitespace().next().map(str::to_string))
-            .collect();
-        missing.sort();
-        missing.dedup();
         if missing.is_empty() {
             return Ok(());
         }
