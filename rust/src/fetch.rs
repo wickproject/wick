@@ -165,7 +165,10 @@ pub async fn fetch(
                 );
             }
             if let Some(e) = LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-                anyhow::bail!("render=cef requested but installing the CEF renderer failed: {e}");
+                anyhow::bail!(
+                    "render=cef requested but installing the CEF renderer failed: {e}\n\
+                     (Wick retries the install after 5 minutes; `wick install cef` retries now.)"
+                );
             }
             anyhow::bail!(
                 "render=cef requested but the CEF renderer is not installed. \
@@ -605,6 +608,8 @@ async fn cef_render_or_install(
 }
 
 static LAST_INSTALL_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static LAST_INSTALL_FAILURE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+const INSTALL_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 static USER_DECLINED_INSTALL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -631,19 +636,28 @@ async fn attempt_cef_install() -> bool {
         USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
         return false;
     }
+    // After a failure, wait before trying again (a download per fetch would
+    // be wasteful), but do retry: the user may have fixed the cause.
+    {
+        let last = LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner());
+        if last.is_some_and(|t| t.elapsed() < INSTALL_RETRY_AFTER) {
+            return false;
+        }
+    }
+    *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = None;
     let installed = match crate::pro::activate(None).await {
         Ok(()) => crate::cef::is_available(),
         Err(e) => {
-            eprintln!("CEF install failed: {e}");
+            eprintln!("CEF install failed: {e:#}");
             // Kept for the render=cef error: MCP clients don't show stderr.
             *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("{e:#}"));
             false
         }
     };
+    *LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner()) =
+        if installed { None } else { Some(std::time::Instant::now()) };
     if !installed {
         eprintln!("Continuing with Cronet-only fetch.");
-        // Don't download it again on every fetch in this process.
-        USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
     }
     installed
 }

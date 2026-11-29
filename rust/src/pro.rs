@@ -73,6 +73,7 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
         if !status.success() {
             say!("Auto-install failed. Run manually:");
             say!("  curl -fsSL {} | WICK_VERSION={} bash", script_url, version);
+            anyhow::bail!("the CEF installer script failed ({status})");
         }
     }
 
@@ -202,13 +203,12 @@ mod linux {
         if !base.starts_with("https://") {
             return Ok(());
         }
-        if !rustls_native_certs::load_native_certs().certs.is_empty() {
+        let loaded = rustls_native_certs::load_native_certs();
+        if !loaded.certs.is_empty() {
             return Ok(());
         }
+        let why: Vec<String> = loaded.errors.iter().map(|e| e.to_string()).collect();
         let custom = ["SSL_CERT_FILE", "SSL_CERT_DIR"].iter().any(|v| std::env::var_os(v).is_some());
-        if custom {
-            bail!("no CA certificates could be loaded from SSL_CERT_FILE / SSL_CERT_DIR, so the CEF renderer can't be downloaded over HTTPS");
-        }
         let cmd = if has("apt-get") {
             "sudo apt-get update && sudo apt-get install -y ca-certificates"
         } else if has("dnf") {
@@ -216,7 +216,11 @@ mod linux {
         } else {
             "install your distribution's ca-certificates package"
         };
-        bail!("no CA certificates found, so the CEF renderer can't be downloaded over HTTPS. Install them with:\n  {cmd}")
+        let source = if custom { "from SSL_CERT_FILE / SSL_CERT_DIR" } else { "on this system" };
+        let detail = if why.is_empty() { String::new() } else { format!(" ({})", why.join("; ")) };
+        bail!(
+            "no CA certificates could be loaded {source}{detail}, so the CEF renderer can't be downloaded over HTTPS. Install them with:\n  {cmd}"
+        )
     }
 
     fn fetch_and_unpack(base: &str, name: &str, tmp: &Path, home: &Path, ref_name: &str) -> Result<()> {
