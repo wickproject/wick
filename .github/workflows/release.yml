@@ -229,13 +229,13 @@ jobs:
             # older line doesn't take over releases/latest.
             latest=false
             if [[ "$TAG_NAME" != *-* ]]; then
-              above=$(outranking_version "$TAG_NAME")
+              above=$(outranking_version "$TAG_NAME") || { echo "could not decide Latest (see the error above); $TAG_NAME is left as a draft with all assets. Re-run this job."; exit 1; }
               if [ -z "$above" ]; then
                 latest=true
               elif [ "$above" = "$TAG_NAME" ]; then
                 echo "$TAG_NAME is not a vX.Y.Z tag; never Latest."
               else
-                echo "not Latest: $above is higher. If $above was abandoned, delete its tag and run: gh release edit $TAG_NAME --latest"
+                echo "not Latest: $above is higher (a tag, or npm's latest). If $above was abandoned, delete its tag or move npm's latest back, then run: gh release edit $TAG_NAME --latest"
               fi
             fi
             is_pre=false
@@ -347,7 +347,7 @@ jobs:
             break
           done
           if [ "$rc" -eq 0 ] && [ "$npm_tag" = legacy ] && [[ "$TAG_NAME" =~ $FINAL_RE ]]; then
-            echo "If the higher version was abandoned, delete its tag (or move npm's latest back), then run: npm dist-tag add wick-mcp@$V latest"
+            echo "If the higher version was abandoned, delete its tag (or move npm's latest back), then run: npm dist-tag add $PKG@$V latest"
           fi
           if [ "$rc" -ne 0 ]; then
             grep -qi "previously published" npm-publish.err || exit 1

@@ -161,6 +161,7 @@ npm_dist_tag() {
   if [[ "$tag" == *-* ]]; then echo next; return 0; fi
   if ! above=$(outranking_version "$tag"); then
     if [ "$prev" = legacy ]; then echo "could not re-check the dist-tag; keeping legacy" >&2; echo legacy; return 0; fi
+    echo "could not decide the npm dist-tag (see the error above); nothing was published by this attempt. Re-run the failed job." >&2
     return 1
   fi
   if [ -z "$above" ]; then echo latest; return 0; fi

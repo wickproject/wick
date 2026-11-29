@@ -103,6 +103,9 @@ CMD='npm_dist_tag v0.13.2 legacy'
 run '1  | npm error code E401';    check "failed re-check keeps legacy"          "0 legacy" "$rc $out"
 CMD='npm_dist_tag v0.13.2 latest'
 run '1  | npm error code E401';    check "failed re-check never keeps latest"    "1 " "$rc $out"
+run '0 0.14.0 | ';                 check "re-check demotes latest to legacy"     "0 legacy" "$rc $out"
+CMD='npm_dist_tag v0.13.2 legacy'
+run '0 0.13.1 | ';                 check "re-check promotes legacy to latest"    "0 latest" "$rc $out"
 
 CMD='npm_view_field "" dist-tags.latest'
 run "0 0.13.1 | ";            check "package-level field"          "0 0.13.1" "$rc $out"
