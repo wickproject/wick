@@ -4,6 +4,16 @@ on:
   push:
     tags: ["v*"]
 
+# One release run per tag at a time: a run for a moved tag must not overlap
+# the previous run's publish. (Not one group for all tags: GitHub keeps one
+# pending run per group and cancels the others, so tags pushed together
+# would drop releases.) Runs for different tags can overlap, so Latest is
+# decided from the repo's tags plus npm's latest (outranking_version), not
+# from whichever published first: runs for tags pushed together agree.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-macos-arm64:
     runs-on: macos-latest
@@ -141,39 +151,97 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          # Once wick-mcp@VERSION is on npm, its checksums.json pins these
-          # assets: a re-run must not replace them with a fresh (non
-          # byte-identical) build. Only a definite "not found" allows the
-          # upload; any other npm error stops the job.
-          # stdout only says whether it is published; npm writes warnings
-          # (and E404) to stderr.
-          if out=$(npm view "wick-mcp@${TAG_NAME#v}" version 2>npm-view.err); then
-            if [ -n "$out" ]; then
-              echo "wick-mcp@${TAG_NAME#v} is already on npm; keeping the existing release assets."
-              exit 0
+          # Release assets are pinned by the checksums.json published to npm,
+          # so they must only ever come from one commit per version, and this
+          # job never replaces an uploaded asset. Each release records its
+          # commit in build-commit.txt. A re-run from the same commit fills in
+          # missing or incomplete ("starter") assets. Anything else (the tag
+          # was moved, or a release made before build-commit.txt) stops: a
+          # person decides whether to delete the release or ship a new
+          # version, since npm may already pin the existing binaries (and
+          # `npm view` can't see a version npm is still processing).
+          assets=(
+            macos-arm64/wick-darwin-arm64.tar.gz
+            macos-arm64/wick-captcha-darwin-arm64.tar.gz
+            macos-arm64/wick-renderer-darwin-arm64.tar.gz
+            linux-amd64/wick-linux-amd64.tar.gz
+            linux-amd64/wick-linux-amd64.deb
+          )
+          echo "$GITHUB_SHA" > build-commit.txt
+
+          source scripts/release-npm.sh
+          if ! view=$(gh release view "$TAG_NAME" --json assets,isDraft 2>gh-view.err); then
+            if ! grep -qi "release not found" gh-view.err; then
+              echo "gh release view failed:"; cat gh-view.err
+              exit 1
             fi
-          elif ! grep -q E404 npm-view.err; then
-            echo "npm view failed:"; cat npm-view.err
+            # A new release for a version npm already has would ship
+            # binaries its published checksums.json doesn't match. (A
+            # version npm is still processing can't be seen here; the
+            # publish job's checksum verification catches that case.)
+            state=$(npm_version_state "${TAG_NAME#v}")
+            if [ "$state" = published ]; then
+              echo "wick-mcp@${TAG_NAME#v} is already on npm, pinned to the binaries of an earlier release; release a new version instead."
+              exit 1
+            fi
+            # Create it as a draft with the marker first, then upload the
+            # binaries below and publish it once all are up: nothing is
+            # public until it is complete, and a run that fails partway
+            # leaves a draft a re-run of the same commit can complete.
+            echo "Creating draft release $TAG_NAME..."
+            prerelease=()
+            [[ "$TAG_NAME" == *-* ]] && prerelease=(--prerelease)
+            gh release create "$TAG_NAME" build-commit.txt --draft "${prerelease[@]}" --title "$TAG_NAME" --generate-notes
+            view=$(gh release view "$TAG_NAME" --json assets,isDraft)
+          fi
+
+          if ! jq -e '.assets[] | select(.name == "build-commit.txt" and .state == "uploaded")' <<<"$view" > /dev/null; then
+            echo "$TAG_NAME exists without a complete build-commit.txt, so its assets can't be matched to this commit ($GITHUB_SHA). Check whether wick-mcp@${TAG_NAME#v} is on npm: if not, delete the release (not just its assets) and re-run; if it is, release a new version."
             exit 1
           fi
-          if gh release view "$TAG_NAME" > /dev/null 2>&1; then
-            echo "Release $TAG_NAME exists, uploading assets..."
-            gh release upload "$TAG_NAME" --clobber \
-              macos-arm64/wick-darwin-arm64.tar.gz \
-              macos-arm64/wick-captcha-darwin-arm64.tar.gz \
-              macos-arm64/wick-renderer-darwin-arm64.tar.gz \
-              linux-amd64/wick-linux-amd64.tar.gz \
-              linux-amd64/wick-linux-amd64.deb
-          else
-            echo "Creating release $TAG_NAME..."
-            gh release create "$TAG_NAME" \
-              macos-arm64/wick-darwin-arm64.tar.gz \
-              macos-arm64/wick-captcha-darwin-arm64.tar.gz \
-              macos-arm64/wick-renderer-darwin-arm64.tar.gz \
-              linux-amd64/wick-linux-amd64.tar.gz \
-              linux-amd64/wick-linux-amd64.deb \
-              --title "$TAG_NAME" \
-              --generate-notes
+          built_from=$(gh release download "$TAG_NAME" -p build-commit.txt -O -)
+          if [ "$built_from" != "$GITHUB_SHA" ]; then
+            echo "$TAG_NAME was built from ${built_from:-?}, not $GITHUB_SHA (was the tag moved?). Its assets may already be pinned by wick-mcp on npm, so they are not replaced. Check whether wick-mcp@${TAG_NAME#v} is on npm: if not, delete the release and re-run; if it is, release a new version."
+            exit 1
+          fi
+
+          # Same commit: fill in missing or incomplete assets.
+          missing=()
+          for f in "${assets[@]}"; do
+            name=$(basename "$f")
+            state=$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .state' <<<"$view")
+            if [ "$state" = uploaded ]; then
+              echo "keeping existing $name"
+              continue
+            fi
+            if [ -n "$state" ]; then
+              echo "deleting incomplete $name (state: $state)"
+              gh release delete-asset "$TAG_NAME" "$name" --yes
+            fi
+            missing+=("$f")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "uploading ${#missing[@]} missing asset(s)..."
+            gh release upload "$TAG_NAME" "${missing[@]}"
+          fi
+          if [ "$(jq -r .isDraft <<<"$view")" = true ]; then
+            # Mark it Latest only if nothing outranks it, so a backport to an
+            # older line doesn't take over releases/latest.
+            latest=false
+            if [[ "$TAG_NAME" != *-* ]]; then
+              above=$(outranking_version "$TAG_NAME") || { echo "could not decide Latest (see the error above); $TAG_NAME is left as a draft with all assets. Re-run this job."; exit 1; }
+              if [ -z "$above" ]; then
+                latest=true
+              elif [ "$above" = "$TAG_NAME" ]; then
+                echo "$TAG_NAME is not a vX.Y.Z tag; never Latest."
+              else
+                echo "not Latest: $above is higher (a tag, or npm's latest). If $above was abandoned, delete its tag or move npm's latest back, then run: gh release edit $TAG_NAME --latest"
+              fi
+            fi
+            is_pre=false
+            [[ "$TAG_NAME" == *-* ]] && is_pre=true
+            echo "All assets uploaded; publishing $TAG_NAME (latest=$latest, prerelease=$is_pre)."
+            gh release edit "$TAG_NAME" --draft=false --latest="$latest" --prerelease="$is_pre"
           fi
 
   # Publishes wick-mcp to npm through trusted publishing (OIDC: no stored
@@ -235,6 +303,9 @@ jobs:
       - name: Test the npm launcher
         run: node npm/test/launcher.test.mjs
 
+      - name: Test the release helpers
+        run: bash scripts/tests/test-release-npm.sh
+
       - name: Publish to npm (trusted publishing)
         working-directory: npm
         env:
@@ -243,37 +314,84 @@ jobs:
           # Trusted publishing needs npm >= 11.5.1; pinned, since this step
           # holds the publish credential.
           npm install -g npm@12.2.3
-          # stdout only says whether it is published; npm writes warnings
-          # (and E404) to stderr.
-          if out=$(npm view "wick-mcp@${TAG_NAME#v}" version 2>npm-view.err); then
-            if [ -n "$out" ]; then
-              echo "wick-mcp@${TAG_NAME#v} is already published; skipping."
-            else
-              npm publish --access public
+          source ../scripts/release-npm.sh
+          V="${TAG_NAME#v}"
+          state=$(npm_version_state "$V")
+          if [ "$state" = published ]; then
+            # Already published (a re-run): it must pin this release's assets.
+            verify_published "$V" checksums.json
+            exit 0
+          fi
+          # npm's `latest` tag only moves forward: a prerelease publishes
+          # under `next`, and a version that a tag or npm's latest outranks
+          # (a backport) under `legacy`, so `npx wick-mcp` never goes
+          # backwards. Decided again before every attempt, since retries
+          # can take minutes (npm_dist_tag says when a failed check stops).
+          npm_tag=""
+          # stderr goes to a file first and is always shown, so npm's
+          # notices (provenance, "being processed") stay in the log. E409
+          # ("... before the previous package has been fully processed")
+          # means an earlier publish, possibly of another version, is still
+          # processing: retry with backoff.
+          deadline=$((SECONDS + 1200))
+          while :; do
+            npm_tag=$(npm_dist_tag "$TAG_NAME" "$npm_tag")
+            echo "publishing $V with dist-tag $npm_tag"
+            rc=0
+            npm publish --access public --tag "$npm_tag" 2>npm-publish.err || rc=$?
+            cat npm-publish.err >&2
+            [ "$rc" -eq 0 ] && break
+            grep -qi "previously published" npm-publish.err && break
+            if grep -qE "code E409|fully processed" npm-publish.err && [ "$SECONDS" -lt "$deadline" ]; then
+              echo "npm is still processing an earlier publish; retrying in 60s"
+              sleep 60
+              continue
             fi
-          elif grep -q E404 npm-view.err; then
-            npm publish --access public
-          else
-            echo "npm view failed:"; cat npm-view.err
-            exit 1
+            break
+          done
+          if [ "$rc" -eq 0 ] && [ "$npm_tag" = legacy ] && [[ "$TAG_NAME" =~ $FINAL_RE ]]; then
+            echo "If the higher version was abandoned, delete its tag (or move npm's latest back), then run: npm dist-tag add $PKG@$V latest"
+          fi
+          if [ "$rc" -ne 0 ]; then
+            grep -qi "previously published" npm-publish.err || exit 1
+            # A re-run while npm is still processing an earlier publish of
+            # this version (invisible to npm view): wait for it, then make
+            # sure it pins this release. If it never appears, it may have
+            # been published and unpublished (its number can't be reused).
+            echo "npm says $V was already published; waiting for it to become visible to verify it..."
+            if ! wait_published "$V" 1200; then
+              if was_unpublished "$V"; then
+                echo "wick-mcp@$V was published and then unpublished; npm never allows that version number again. Release a new version."
+              fi
+              exit 1
+            fi
+            verify_published "$V" checksums.json 300
           fi
 
       - name: Publish to the MCP registry
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          # The registry checks wick-mcp@VERSION's mcpName on npm, which can
-          # take a moment to become visible after publishing.
-          seen=""
-          for _ in $(seq 1 30); do
-            if [ "$(npm view "wick-mcp@${TAG_NAME#v}" mcpName 2>/dev/null)" = "io.github.wickproject/wick" ]; then
-              seen=1
-              break
-            fi
-            sleep 10
-          done
-          if [ -z "$seen" ]; then
-            echo "wick-mcp@${TAG_NAME#v} with mcpName io.github.wickproject/wick never became visible on npm"
+          # The registry ranks versions by semver, so a prerelease would
+          # become its latest; those stay on npm's `next` tag only.
+          if [[ "$TAG_NAME" == *-* ]]; then
+            echo "$TAG_NAME is a prerelease; not publishing it to the MCP registry."
+            exit 0
+          fi
+          # The MCP registry checks wick-mcp@VERSION's mcpName on npm. npm
+          # processes a new publish asynchronously ("Your package is being
+          # processed"); for 0.13.1 that took over 5 minutes, so wait up to
+          # 20 (transient errors retried, others stop the step).
+          source scripts/release-npm.sh
+          wait_published "${TAG_NAME#v}" 1200
+          # The version is visible; its mcpName should be too (allow a minute
+          # for CDN lag). Missing or wrong fails with the explicit message.
+          if ! got=$(wait_field "${TAG_NAME#v}" mcpName 60); then
+            echo "could not read wick-mcp@${TAG_NAME#v}'s mcpName from npm (see the error above); if it stayed empty, npm/package.json lacks mcpName"
+            exit 1
+          fi
+          if [ "$got" != "io.github.wickproject/wick" ]; then
+            echo "wick-mcp@${TAG_NAME#v} has mcpName '$got', expected io.github.wickproject/wick"
             exit 1
           fi
           curl -fsSL -o mcp-publisher.tar.gz \
