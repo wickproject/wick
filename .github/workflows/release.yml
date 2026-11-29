@@ -219,8 +219,13 @@ jobs:
             gh release upload "$TAG_NAME" "${missing[@]}"
           fi
           if [ "$(jq -r .isDraft <<<"$view")" = true ]; then
-            echo "All assets uploaded; publishing $TAG_NAME."
-            gh release edit "$TAG_NAME" --draft=false --latest
+            # Mark it Latest only if it is the highest released version, so
+            # a backport to an older line doesn't take over releases/latest.
+            highest=$( { gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName'; echo "$TAG_NAME"; } | sort -V | tail -1)
+            latest=false
+            [ "$highest" = "$TAG_NAME" ] && latest=true
+            echo "All assets uploaded; publishing $TAG_NAME (latest=$latest)."
+            gh release edit "$TAG_NAME" --draft=false --latest="$latest"
           fi
 
   # Publishes wick-mcp to npm through trusted publishing (OIDC: no stored
@@ -304,11 +309,14 @@ jobs:
           npm publish --access public 2>npm-publish.err || rc=$?
           cat npm-publish.err >&2
           if [ "$rc" -ne 0 ]; then
-            grep -qi "previously published" npm-publish.err || exit 1
+            grep -qiE "previously published|E409|fully processed" npm-publish.err || exit 1
             # A re-run while npm is still processing an earlier publish of
             # this version (invisible to npm view), or a version that was
-            # published and unpublished (its number can't be reused). Wait
-            # for it to appear, then make sure it pins this release.
+            # published and unpublished (its number can't be reused).
+            if was_unpublished "$V"; then
+              echo "wick-mcp@$V was published and then unpublished; npm never allows that version number again. Release a new version."
+              exit 1
+            fi
             echo "npm says $V was already published; waiting for it to become visible to verify it..."
             wait_published "$V" 1200
             verify_published "$V" checksums.json
@@ -323,8 +331,7 @@ jobs:
           # processed"); for 0.13.1 that took over 5 minutes, so wait up to
           # 20 (transient errors retried, others stop the step).
           source scripts/release-npm.sh
-          wait_published "${TAG_NAME#v}" 1200
-          got=$(npm_view_field "${TAG_NAME#v}" mcpName)
+          got=$(wait_field "${TAG_NAME#v}" mcpName 1200)
           if [ "$got" != "io.github.wickproject/wick" ]; then
             echo "wick-mcp@${TAG_NAME#v} has mcpName '$got', expected io.github.wickproject/wick"
             exit 1

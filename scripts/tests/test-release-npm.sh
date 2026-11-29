@@ -44,6 +44,16 @@ run "1  | E503" "1  | E503" "1  | E503" "1  | E503"; check "persistent transient
 CMD='wait_published 1.0.0 5'
 run "1  | E404" "1  | E404" "0 1.0.0 | "; check "waits through E404 until visible" "0 " "$rc $out"
 run "1  | E401";                         check "wait stops on hard error"         "1 " "$rc $out"
+run "1  | E503" "1  | E503" "1  | E503" "1  | E503" "1  | E503" "1  | E503" "0 1.0.0 | "
+check "wait outlasts a long transient outage" "0 " "$rc $out"
+
+CMD='wait_field 1.0.0 mcpName 5'
+run "0 io.x/y | " ;                      check "field read when present"          "0 io.x/y" "$rc $out"
+run "0  | " "1  | E404" "0 io.x/y | ";   check "empty or E404 field is retried"   "0 io.x/y" "$rc $out"
+
+CMD='was_unpublished 1.0.0'
+run '0 {"time":{"1.0.0":"t"},"versions":["0.9.0"]} | ';          check "unpublished detected"   "0 " "$rc $out"
+run '0 {"time":{"1.0.0":"t"},"versions":["0.9.0","1.0.0"]} | ';  check "published is not unpublished" "1 " "$rc $out"
 
 if [ "${REAL:-0}" = 1 ]; then
   PATH=${PATH#"$work/bin:"}

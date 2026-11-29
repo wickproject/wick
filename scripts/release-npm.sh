@@ -36,39 +36,64 @@ npm_version_state() {
   if [ -n "$out" ]; then echo published; else echo absent; fi
 }
 
-# Waits until $PKG@$1 is visible on npm (it can take several minutes to
-# process a publish), up to $2 seconds (default 1200).
-wait_published() {
-  local version=$1 deadline=$((SECONDS + ${2:-1200})) state
+# Polls `npm view $PKG@$1 $2` until it is non-empty, then prints it.
+# Until $3 seconds have passed (default 1200), E404, empty answers and
+# transient errors all mean "not yet": npm processes a new publish
+# asynchronously (minutes) and its CDN is eventually consistent, so even a
+# field of a version that was just visible can briefly read as missing.
+# Any other npm error fails at once.
+wait_field() {
+  local version=$1 field=$2 limit=${3:-1200} out
+  local deadline=$((SECONDS + limit))
   while :; do
-    state=$(npm_version_state "$version") || return 1
-    [ "$state" = published ] && return 0
+    if out=$(npm view "$PKG@$version" "$field" 2>npm-view.err); then
+      if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
+    elif ! grep -q E404 npm-view.err && ! grep -qE "$NPM_TRANSIENT_RE" npm-view.err; then
+      echo "npm view $PKG@$version $field failed:" >&2; cat npm-view.err >&2
+      return 1
+    fi
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "$PKG@$version was not visible on npm after ${2:-1200}s" >&2
+      echo "$PKG@$version $field was not visible on npm after ${limit}s" >&2
       return 1
     fi
     sleep "$RETRY_SLEEP"
   done
 }
 
+# Waits until $PKG@$1 is visible on npm, up to $2 seconds (default 1200).
+wait_published() {
+  wait_field "$1" version "${2:-1200}" > /dev/null
+}
+
+# True if $PKG@$1 was published and later unpublished: npm keeps it in
+# `time` but not in `versions`, and never allows the number again. Errors
+# count as "no" (the caller then just waits).
+was_unpublished() {
+  local version=$1 meta
+  meta=$(npm view "$PKG" time versions --json 2>/dev/null) || return 1
+  jq -e --arg v "$version" '(.time | has($v)) and ((.versions // []) | index($v) | not)' <<<"$meta" > /dev/null
+}
+
 # Fails unless the checksums.json inside the published $PKG@$1 equals the
 # local checksums.json at $2 (built from this release's assets): otherwise
-# every install of that version fails its checksum check.
+# every install of that version fails its checksum check. $3 bounds the
+# wait for its tarball URL to be readable (default 300s).
 verify_published() {
   local version=$1 local_sums=$2 tarball
-  tarball=$(npm_view_field "$version" dist.tarball) || return 1
-  if [ -z "$tarball" ]; then
-    echo "$PKG@$version is not on npm (yet)" >&2
-    return 1
-  fi
+  tarball=$(wait_field "$version" dist.tarball "${3:-300}") || return 1
   if ! curl -fsSL --retry 3 --retry-delay 5 -o published.tgz "$tarball"; then
     echo "could not download $tarball" >&2
     return 1
   fi
-  if ! tar xzOf published.tgz package/checksums.json > published-checksums.json 2>/dev/null; then
+  if ! tar tzf published.tgz > published-files.txt 2>tar.err; then
+    echo "the download of $tarball is not a valid package tarball:" >&2; cat tar.err >&2
+    return 1
+  fi
+  if ! grep -qx package/checksums.json published-files.txt; then
     echo "$PKG@$version on npm has no checksums.json (published before the launcher pinned checksums); its binaries can't be verified against this release. Release a new version." >&2
     return 1
   fi
+  tar xzOf published.tgz package/checksums.json > published-checksums.json
   if ! jq -e --slurpfile a "$local_sums" '.sha256 == $a[0].sha256' published-checksums.json > /dev/null; then
     echo "$PKG@$version on npm pins different binaries than this release has:" >&2
     echo "npm:" >&2;     jq .sha256 published-checksums.json >&2
