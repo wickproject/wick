@@ -150,7 +150,7 @@ pub async fn fetch(
     if render == RenderMode::Cef && !cef_installed {
         // Present but unable to start: the error below says why, and a
         // download wouldn't help.
-        if !crate::cef::renderer_present() {
+        if install_running() || !crate::cef::renderer_present() {
             attempt_cef_install(true).await;
         }
         // Re-check either way: another fetch or process may have finished
@@ -635,8 +635,9 @@ static USER_DECLINED_INSTALL: std::sync::atomic::AtomicBool =
 async fn attempt_cef_install(wait: bool) -> bool {
     use std::sync::atomic::Ordering;
     // Installed but unable to start (missing system libraries): a download
-    // won't help, and the callers' hints say what will.
-    if crate::cef::renderer_present() {
+    // won't help, and the callers' hints say what will. (Not while an
+    // install is running: its files can appear before it's done.)
+    if !install_running() && crate::cef::renderer_present() {
         return crate::cef::is_available();
     }
     loop {
@@ -712,11 +713,12 @@ async fn decide_and_install(start: tokio::sync::MutexGuard<'static, ()>) -> bool
     drop(start);
     tokio::spawn(async {
         /// Clears the running flag and wakes waiters however the install
-        /// ends, a panic included (then it counts as a failure).
+        /// ends, a panic or cancellation included (then it counts as a
+        /// failure).
         struct Finish(Option<Option<String>>);
         impl Drop for Finish {
             fn drop(&mut self) {
-                let error = self.0.take().unwrap_or_else(|| Some("the CEF install task panicked".to_string()));
+                let error = self.0.take().unwrap_or_else(|| Some("the CEF install task did not finish".to_string()));
                 *LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner()) =
                     error.as_ref().map(|_| std::time::Instant::now());
                 // Kept for the render=cef error: MCP clients don't show stderr.
