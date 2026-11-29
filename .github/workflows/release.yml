@@ -64,6 +64,9 @@ jobs:
 
   build-linux-amd64:
     runs-on: ubuntu-latest
+    # Built on Debian 11 (glibc 2.31) so the binary runs on any distro from
+    # then on; ubuntu-latest's glibc made 0.13.x need 2.43.
+    container: rust:1-bullseye
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -78,6 +81,9 @@ jobs:
 
       - name: Strip binary
         run: strip rust/target/release/wick
+
+      - name: Check the binary runs on glibc 2.31
+        run: bash scripts/check-linux-binary.sh rust/target/release/wick 2.31
 
       - name: Package tarball (binary + libcronet.so)
         run: |
@@ -107,7 +113,7 @@ jobs:
           Section: utils
           Priority: optional
           Architecture: amd64
-          Depends: libc6
+          Depends: libc6 (>= 2.31)
           Maintainer: Wick <hello@getwick.dev>
           Homepage: https://getwick.dev
           Description: Browser-grade web access for AI agents

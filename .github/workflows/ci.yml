@@ -35,6 +35,8 @@ jobs:
 
   build-linux:
     runs-on: ubuntu-latest
+    # Same base as the release build (glibc 2.31).
+    container: rust:1-bullseye
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +49,9 @@ jobs:
       - name: Build (Cronet)
         run: cargo build --features cronet
         working-directory: rust
+
+      - name: Check the binary runs on glibc 2.31
+        run: bash scripts/check-linux-binary.sh rust/target/debug/wick 2.31
 
       - name: Build (reqwest fallback)
         run: cargo build
