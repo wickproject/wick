@@ -11,10 +11,10 @@ routes = [{ pattern = "releases.getwick.dev/*", zone_name = "getwick.dev" }]
 binding = "RELEASES"
 bucket_name = "wick-releases"
 
-# KV used for telemetry counters + (legacy) subscription records.
-# Binding name is kept as SUBSCRIPTIONS for continuity with existing
-# KV entries; prefixes are `ping:`, `evt:`, `errors:`, `errorlog:`,
-# `stats:`, and `key:`/`session:` for any remaining legacy records.
+# KV for curated site rules (`site-rules:published`) and legacy Pro
+# subscription records (`key:`/`session:`). Telemetry moved to D1 below;
+# old telemetry keys (`ping:`, `pingc:`, `evt:`, `errors:`, `errorlog:`,
+# `fb:`, `stats:`) expire on their own TTLs.
 [[kv_namespaces]]
 binding = "SUBSCRIPTIONS"
 id = "cc2ea7f5a022431dbb5361c3741786d1"
@@ -30,6 +30,26 @@ id = "cc2ea7f5a022431dbb5361c3741786d1"
 #   openssl rand -hex 24 | npx wrangler secret put SITE_RULES_PUBLISH_KEY
 # The :key path segment must equal that token. No customer key can publish.
 
-# Per-fetch telemetry is stored in the same SUBSCRIPTIONS KV namespace
-# under the `evt:` prefix. No additional binding required — keeping this
-# on Workers Free avoids pulling in the Analytics Engine paid tier.
+# Telemetry (pings, per-fetch events, feedback) lives in D1: Workers Free
+# allows 100,000 rows written a day there versus 1,000 KV writes. Schema in
+# migrations/; apply with
+#   npx wrangler d1 migrations apply wick-telemetry --remote
+[[d1_databases]]
+binding = "TELEMETRY"
+database_name = "wick-telemetry"
+database_id = "9924d0a2-b701-4e37-9178-bd715221218d"
+
+# Daily retention prune (scheduled() in src/index.js): drops telemetry
+# older than 30 days (events, feedback) or 90 days (pings, errors).
+[triggers]
+crons = ["17 3 * * *"]
+
+# Per-caller limit on POST /v1/feedback, keyed by caller IP in memory only.
+# Approximate and per Cloudflare location (see the Workers rate-limit docs).
+[[ratelimits]]
+name = "FEEDBACK_LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 5
+  period = 60

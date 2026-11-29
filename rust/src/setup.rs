@@ -82,13 +82,56 @@ pub fn install_cef() -> Result<()> {
     Ok(())
 }
 
+/// The command MCP clients should run to start Wick's MCP server.
+struct McpCommand {
+    command: String,
+    args: Vec<String>,
+}
+
+/// Through the npm launcher (npm/bin/wick), register node plus the
+/// launcher rather than this binary: the binary lives in a version-specific
+/// directory that npm replaces on upgrade (and on Linux needs the
+/// launcher's LD_LIBRARY_PATH), and naming node explicitly works for MCP
+/// clients started from the GUI, whose PATH often has no `node`. The
+/// launcher passes both paths; otherwise (Homebrew, apt, a direct binary)
+/// register this binary.
+fn mcp_command() -> Result<McpCommand> {
+    let file = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+    };
+    let serve = ["serve".to_string(), "--mcp".to_string()];
+    if let Some(launcher) = file("WICK_LAUNCHER") {
+        // npx, pnpm dlx and bunx run packages from caches they clear.
+        if ["/_npx/", "/dlx-", "/dlx/", "/bunx-"].iter().any(|m| launcher.contains(m)) {
+            eprintln!(
+                "warning: registering a launcher in a temporary package cache, which can be cleared. \
+                 For a lasting setup, install wick-mcp globally with your package manager \
+                 (npm install -g, pnpm add -g or bun add -g) and then run `wick setup`."
+            );
+        }
+        // Without a usable node path, register the launcher itself (it has a
+        // node shebang) rather than this version-specific binary.
+        return Ok(match file("WICK_LAUNCHER_NODE") {
+            Some(node) if std::path::Path::new(&node).is_absolute() => {
+                let mut args = vec![launcher];
+                args.extend(serve);
+                McpCommand { command: node, args }
+            }
+            _ => McpCommand { command: launcher, args: serve.to_vec() },
+        });
+    }
+    let exe = std::env::current_exe().map_err(|e| anyhow::anyhow!("find wick binary: {}", e))?;
+    Ok(McpCommand { command: exe.to_string_lossy().into_owned(), args: serve.to_vec() })
+}
+
 pub fn setup() -> Result<()> {
-    let wick_path = std::env::current_exe()
-        .map_err(|e| anyhow::anyhow!("find wick binary: {}", e))?;
-    let wick_str = wick_path.to_string_lossy();
+    let cmd = mcp_command()?;
 
     // Try claude CLI first
-    if setup_claude_cli(&wick_str).is_ok() {
+    if setup_claude_cli(&cmd).is_ok() {
         println!("Configured Wick for Claude Code (via claude mcp add)");
         println!();
         println!("Wick is ready. If it saves you time, a star helps:");
@@ -98,12 +141,12 @@ pub fn setup() -> Result<()> {
 
     let mut configured = false;
 
-    if setup_claude_json(&wick_str).is_ok() {
+    if setup_claude_json(&cmd).is_ok() {
         println!("Configured Wick for Claude Code (via ~/.claude.json)");
         configured = true;
     }
 
-    if setup_cursor(&wick_str).is_ok() {
+    if setup_cursor(&cmd).is_ok() {
         println!("Configured Wick for Cursor");
         configured = true;
     }
@@ -121,11 +164,11 @@ pub fn setup() -> Result<()> {
     Ok(())
 }
 
-fn setup_claude_cli(wick_path: &str) -> Result<()> {
+fn setup_claude_cli(cmd: &McpCommand) -> Result<()> {
     let status = Command::new("claude")
         .args(["mcp", "add", "--transport", "stdio", "--scope", "user", "wick", "--"])
-        .arg(wick_path)
-        .args(["serve", "--mcp"])
+        .arg(&cmd.command)
+        .args(&cmd.args)
         .status()?;
     if status.success() {
         Ok(())
@@ -134,7 +177,7 @@ fn setup_claude_cli(wick_path: &str) -> Result<()> {
     }
 }
 
-fn setup_claude_json(wick_path: &str) -> Result<()> {
+fn setup_claude_json(cmd: &McpCommand) -> Result<()> {
     let home = home_dir()?;
     let config_path = home.join(".claude.json");
 
@@ -154,8 +197,8 @@ fn setup_claude_json(wick_path: &str) -> Result<()> {
         map.insert(
             "wick".to_string(),
             serde_json::json!({
-                "command": wick_path,
-                "args": ["serve", "--mcp"]
+                "command": cmd.command,
+                "args": cmd.args
             }),
         );
     }
@@ -165,7 +208,7 @@ fn setup_claude_json(wick_path: &str) -> Result<()> {
     Ok(())
 }
 
-fn setup_cursor(wick_path: &str) -> Result<()> {
+fn setup_cursor(cmd: &McpCommand) -> Result<()> {
     let home = home_dir()?;
     let config_dir = home.join(".cursor");
 
@@ -191,8 +234,8 @@ fn setup_cursor(wick_path: &str) -> Result<()> {
         map.insert(
             "wick".to_string(),
             serde_json::json!({
-                "command": wick_path,
-                "args": ["serve", "--mcp"]
+                "command": cmd.command,
+                "args": cmd.args
             }),
         );
     }

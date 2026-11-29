@@ -1,5 +1,100 @@
-#!/bin/sh
-# Stub that gets replaced by the real binary during postinstall.
-# If you see this, run: npm run postinstall
-echo "Error: wick binary not installed. Run: npm run postinstall" >&2
-exit 1
+#!/usr/bin/env node
+// Launcher for the Wick binary. Installs it on first run (see lib/install.js)
+// so the package works even when npm skips install scripts (npm 12+), then
+// runs it with this process's arguments, stdio, exit code and signals.
+"use strict";
+
+const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { ensureBinary, cleanupTemp } = require("../lib/install.js");
+
+// The node to register for MCP clients: prefer an absolute link that
+// resolves to this node (a PATH entry, or a well-known location such as
+// /opt/homebrew/bin/node) over process.execPath, which is often a versioned
+// location (a Homebrew Cellar path) that upgrades remove.
+function stableNode() {
+  let real;
+  try { real = fs.realpathSync(process.execPath); } catch { return process.execPath; }
+  const dirs = (process.env.PATH || "").split(path.delimiter)
+    .concat(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]);
+  for (const dir of dirs) {
+    if (!path.isAbsolute(dir)) continue;
+    const candidate = path.join(dir, "node");
+    try {
+      if (fs.realpathSync(candidate) === real) return candidate;
+    } catch { /* not here */ }
+  }
+  return process.execPath;
+}
+
+// The launcher path to register: the file inside node_modules/wick-mcp, which
+// npm keeps across upgrades and which can't be confused with a different
+// `wick` later installed on PATH (Homebrew's binary). Under pnpm the real
+// path is a versioned store directory, so use the stable link it was run by.
+function stableLauncher() {
+  const invoked = path.resolve(process.argv[1]);
+  let real = invoked;
+  try { real = fs.realpathSync(invoked); } catch { /* use invoked */ }
+  return real.includes(`${path.sep}.pnpm${path.sep}`) ? invoked : real;
+}
+
+// Signal handling is installed before anything else and never removed
+// until we exit: Node drops signals that are still queued when a signal's
+// last listener is removed, so handlers that came and went around the
+// install could lose an interrupt and start the server anyway. Before the
+// server runs, a signal cleans up any partial install and we die by it;
+// afterwards it is forwarded to the server.
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+let child = null;
+let pending = null;
+
+function dieBy(sig) {
+  for (const s of SIGNALS) process.removeAllListeners(s);
+  // Re-raise so our parent sees the signal. Node ignores SIGPIPE and
+  // treats SIGUSR1 as "start the inspector", so for those (and as a
+  // fallback) exit with the shell convention of 128 + signal number.
+  const code = 128 + (os.constants.signals[sig] || 0);
+  if (sig !== "SIGPIPE" && sig !== "SIGUSR1") process.kill(process.pid, sig);
+  setImmediate(() => process.exit(code));
+}
+
+for (const sig of SIGNALS) {
+  process.on(sig, () => {
+    // Forward to a running server. If it never started (spawn failed, no
+    // pid) or has already exited (kill returns false), the signal is ours.
+    if (child && child.pid !== undefined && child.kill(sig)) return;
+    pending = sig;
+    cleanupTemp();
+    dieBy(sig);
+  });
+}
+
+ensureBinary().then(({ bin, env }) => {
+  if (pending) return;
+  // `wick setup` registers node plus this launcher (see stableLauncher),
+  // rather than the versioned binary.
+  child = spawn(bin, process.argv.slice(2), {
+    stdio: "inherit",
+    env: { ...env, WICK_LAUNCHER: stableLauncher(), WICK_LAUNCHER_NODE: stableNode() },
+  });
+  child.on("error", err => {
+    process.stderr.write(`wick: failed to start ${bin}: ${err.message}\n`);
+    process.exit(1);
+  });
+  child.on("exit", (code, signal) => {
+    if (signal) dieBy(signal);
+    else process.exit(code ?? 1);
+  });
+}, err => {
+  // An interrupt that killed an install step (Ctrl-C reaches tar too) may
+  // still be queued for us: give it a moment, so it is reported as the
+  // interrupt it was rather than as an install error. A step that died on
+  // its own (OOM, crash) is reported as the error it is.
+  setTimeout(() => {
+    if (pending) return;
+    process.stderr.write(`wick: ${err.message}\n`);
+    process.exit(1);
+  }, 500);
+});
