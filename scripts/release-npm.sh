@@ -8,18 +8,20 @@ PKG="${PKG:-wick-mcp}"
 NPM_TRANSIENT_RE="${NPM_TRANSIENT_RE:-E429|E5[0-9][0-9]|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ERR_SOCKET_TIMEOUT}"
 RETRY_SLEEP="${RETRY_SLEEP:-15}"
 
-# Prints `npm view $PKG@$1 $2` (empty if the version doesn't exist: npm
-# says E404), retrying transient errors. Fails on any other error.
+# Prints `npm view $PKG@$1 $2` (or of $PKG itself when $1 is empty; empty
+# if it doesn't exist: npm says E404), retrying transient errors. Fails on
+# any other error.
 npm_view_field() {
-  local version=$1 field=$2 out attempt
+  local version=$1 field=$2 out attempt spec="$PKG"
+  [ -n "$version" ] && spec="$PKG@$version"
   for attempt in 1 2 3 4; do
-    if out=$(npm view "$PKG@$version" "$field" 2>npm-view.err); then
+    if out=$(npm view "$spec" "$field" 2>npm-view.err); then
       printf '%s' "$out"
       return 0
     fi
     if grep -q E404 npm-view.err; then return 0; fi
     if ! grep -qE "$NPM_TRANSIENT_RE" npm-view.err || [ "$attempt" -eq 4 ]; then
-      echo "npm view $PKG@$version $field failed:" >&2; cat npm-view.err >&2
+      echo "npm view $spec $field failed:" >&2; cat npm-view.err >&2
       return 1
     fi
     echo "transient npm error (attempt $attempt), retrying:" >&2; cat npm-view.err >&2
