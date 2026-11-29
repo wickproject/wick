@@ -3,24 +3,41 @@
   "version": "0.13.0",
   "mcpName": "io.github.wickproject/wick",
   "description": "Browser-grade web access for AI agents. Gives MCP-compatible agents (Claude Code, Cursor, etc.) the same web access their human operators have.",
-  "keywords": ["mcp", "ai-agent", "web-fetch", "browser", "claude", "cursor"],
+  "keywords": [
+    "mcp",
+    "ai-agent",
+    "web-fetch",
+    "browser",
+    "claude",
+    "cursor"
+  ],
   "homepage": "https://getwick.dev",
   "repository": {
     "type": "git",
-    "url": "https://github.com/wickproject/wick.git"
+    "url": "git+https://github.com/wickproject/wick.git"
   },
   "license": "MIT",
   "bin": {
     "wick": "bin/wick"
   },
-  "scripts": {
-    "postinstall": "node scripts/install.js"
-  },
-  "os": ["darwin", "linux"],
-  "cpu": ["arm64", "x64"],
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
   "files": [
     "bin/",
-    "scripts/",
+    "lib/",
+    "checksums.json",
     "README.md"
-  ]
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "prepublishOnly": "node scripts/check-publish.js"
+  }
 }

@@ -78,3 +78,6 @@ jobs:
       - name: Worker smoke tests
         run: node test/smoke.mjs
         working-directory: worker
+
+      - name: npm launcher tests
+        run: node npm/test/launcher.test.mjs

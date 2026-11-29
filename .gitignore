@@ -22,3 +22,7 @@ rust/captcha/
 *.app/
 *.framework/
 *.tar.bz2
+
+# npm launcher: binaries fetched on first run, and checksums written by the release workflow
+npm/dist/
+npm/checksums.json
