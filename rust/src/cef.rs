@@ -141,18 +141,26 @@ fn ensure_daemon(use_residential: bool) -> Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
 
-    // Xvfb for Linux WebGL
+    // Xvfb for Linux WebGL, when it's installed. Only point the renderer at
+    // :99 if that X server is actually up: with DISPLAY set and no server,
+    // CEF fails to initialize, while with no DISPLAY it runs headless.
     #[cfg(target_os = "linux")]
     if std::env::var("DISPLAY").is_err() {
-        if !std::path::Path::new("/tmp/.X99-lock").exists() {
-            let _ = std::process::Command::new("Xvfb")
+        let lock = std::path::Path::new("/tmp/.X99-lock");
+        if !lock.exists() {
+            let spawned = std::process::Command::new("Xvfb")
                 .args([":99", "-screen", "0", "1920x1080x24"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn();
-            std::thread::sleep(Duration::from_secs(1));
+                .spawn()
+                .is_ok();
+            if spawned {
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
-        cmd.env("DISPLAY", ":99");
+        if lock.exists() {
+            cmd.env("DISPLAY", ":99");
+        }
     }
 
     // LD_LIBRARY_PATH. On Linux with a display, also include the multiarch

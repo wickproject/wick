@@ -139,6 +139,12 @@ jobs:
           dpkg-deb --build "$PKG"
           mv "${PKG}.deb" "wick-linux-amd64.deb"
 
+      - name: Build the CEF renderer bundle
+        run: |
+          bash rust/cef/package-linux.sh wick-renderer-linux-amd64.tar.gz
+          bash scripts/check-linux-binary.sh 2.31 rust/cef/wick-renderer rust/cef/wick-helper
+          sha256sum wick-renderer-linux-amd64.tar.gz | cut -d' ' -f1 > wick-renderer-linux-amd64.tar.gz.sha256
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -146,6 +152,8 @@ jobs:
           path: |
             wick-linux-amd64.tar.gz
             wick-linux-amd64.deb
+            wick-renderer-linux-amd64.tar.gz
+            wick-renderer-linux-amd64.tar.gz.sha256
 
   release:
     needs: [build-macos-arm64, build-linux-amd64]
@@ -178,6 +186,8 @@ jobs:
             macos-arm64/wick-renderer-darwin-arm64.tar.gz
             linux-amd64/wick-linux-amd64.tar.gz
             linux-amd64/wick-linux-amd64.deb
+            linux-amd64/wick-renderer-linux-amd64.tar.gz
+            linux-amd64/wick-renderer-linux-amd64.tar.gz.sha256
           )
           echo "$GITHUB_SHA" > build-commit.txt
 

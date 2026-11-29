@@ -113,7 +113,7 @@ A browser-grade TLS fingerprint covers most of the web, but some sites only rend
 - Residential IP tunneling via WireGuard
 - Wait-for-selector polling so SPA timelines arrive before capture
 
-One command to add it on macOS arm64: `wick install cef`. Wick auto-detects JavaScript-required pages and escalates transparently — no flag changes in your existing code.
+One command to add it: `wick install cef`. Wick auto-detects JavaScript-required pages and escalates transparently — no flag changes in your existing code.
 
 All of this is free and open source (MIT). For teams in financial data, competitive intelligence, compliance, or market research who want hands-on help wiring Wick into a larger system, [reach out](mailto:hello@getwick.dev) — happy to talk shape rather than sell tiers.
 
