@@ -194,24 +194,20 @@ mod linux {
             .build()?)
     }
 
-    /// Without a CA store (minimal container images), HTTPS fails with an
-    /// opaque TLS error; say what to install instead.
+    /// Without trusted root certificates (minimal container images), HTTPS
+    /// fails with an opaque TLS error; say what to install instead. Asks the
+    /// same loader the TLS client uses, so it agrees with it about
+    /// SSL_CERT_FILE/SSL_CERT_DIR and every distro's bundle locations.
     fn require_ca_store(base: &str) -> Result<()> {
         if !base.starts_with("https://") {
             return Ok(());
         }
-        // A custom trust store (the TLS client honors these, as OpenSSL does).
-        if ["SSL_CERT_FILE", "SSL_CERT_DIR"].iter().any(|v| std::env::var_os(v).is_some_and(|p| !p.is_empty())) {
+        if !rustls_native_certs::load_native_certs().certs.is_empty() {
             return Ok(());
         }
-        let stores = [
-            "/etc/ssl/certs/ca-certificates.crt",
-            "/etc/pki/tls/certs/ca-bundle.crt",
-            "/etc/ssl/ca-bundle.pem",
-            "/etc/ssl/cert.pem",
-        ];
-        if stores.iter().any(|p| Path::new(p).is_file()) {
-            return Ok(());
+        let custom = ["SSL_CERT_FILE", "SSL_CERT_DIR"].iter().any(|v| std::env::var_os(v).is_some());
+        if custom {
+            bail!("no CA certificates could be loaded from SSL_CERT_FILE / SSL_CERT_DIR, so the CEF renderer can't be downloaded over HTTPS");
         }
         let cmd = if has("apt-get") {
             "sudo apt-get update && sudo apt-get install -y ca-certificates"

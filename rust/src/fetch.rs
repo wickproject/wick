@@ -164,6 +164,9 @@ pub async fn fetch(
                      the command that installs them."
                 );
             }
+            if let Some(e) = LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+                anyhow::bail!("render=cef requested but installing the CEF renderer failed: {e}");
+            }
             anyhow::bail!(
                 "render=cef requested but the CEF renderer is not installed. \
                  Run `wick install cef` first, or set WICK_AUTO_INSTALL_CEF=1 \
@@ -601,6 +604,8 @@ async fn cef_render_or_install(
     cef_render_with_retry(url, wait_for_selector, use_residential).await.ok()
 }
 
+static LAST_INSTALL_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 static USER_DECLINED_INSTALL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -630,6 +635,8 @@ async fn attempt_cef_install() -> bool {
         Ok(()) => crate::cef::is_available(),
         Err(e) => {
             eprintln!("CEF install failed: {e}");
+            // Kept for the render=cef error: MCP clients don't show stderr.
+            *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("{e:#}"));
             false
         }
     };

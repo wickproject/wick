@@ -2978,6 +2978,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rmcp",
  "robotstxt",
+ "rustls-native-certs",
  "schemars",
  "scraper",
  "serde",
