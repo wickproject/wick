@@ -119,9 +119,14 @@ mod linux {
         // in .cef-old: put it back before cleaning up.
         let ours = home.join("cef");
         let old = home.join(".cef-old");
-        // A symlink there whose target is gone counts as missing.
-        if std::fs::symlink_metadata(&ours).is_ok_and(|m| m.file_type().is_symlink()) && !ours.exists() {
-            let _ = std::fs::remove_file(&ours);
+        // A symlink there whose target no longer exists counts as missing
+        // (not one whose target is just unreachable now: unmounted,
+        // permissions).
+        if std::fs::symlink_metadata(&ours).is_ok_and(|m| m.file_type().is_symlink())
+            && matches!(std::fs::metadata(&ours), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            std::fs::remove_file(&ours)
+                .with_context(|| format!("removing the dangling symlink {}", ours.display()))?;
         }
         if std::fs::symlink_metadata(&ours).is_err() && old.join("wick-renderer").is_file() {
             std::fs::rename(&old, &ours).with_context(|| {
