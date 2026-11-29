@@ -64,23 +64,28 @@ chmod +x "$work/bin/git"
 export GIT_TAGS GIT_FAIL=""
 CMD='outranking_version v0.13.2'
 GIT_TAGS="v0.12.0 v0.13.1 v0.14.0-rc1 vnext v2"
-run '0 ["0.12.0","0.13.1","0.14.0-rc1"] | '; check "next release outranked by nothing"     "0 " "$rc $out"
+run '0 0.13.1 | ';                 check "next release outranked by nothing"     "0 " "$rc $out"
 GIT_TAGS="v0.13.1 v0.14.0"
-run '0 ["0.13.1"] | ';                       check "a higher tag outranks"                 "0 v0.14.0" "$rc $out"
+run '0 0.13.1 | ';                 check "a higher tag outranks"                 "0 v0.14.0" "$rc $out"
 GIT_TAGS="v0.13.1"
-run '0 ["0.13.1","0.14.0"] | ';              check "an untagged npm version outranks"      "0 v0.14.0" "$rc $out"
+run '0 0.14.0 | ';                 check "an untagged npm latest outranks"       "0 v0.14.0" "$rc $out"
+run '0 0.14.0-rc1 | ';             check "a prerelease npm latest doesn't"       "0 " "$rc $out"
 GIT_TAGS="v0.13.9"
-run '0 ["0.13.10"] | ';                      check "version compare, not string compare"   "0 v0.13.10" "$rc $out"
+CMD='outranking_version v0.13.10'
+run '0 0.13.9 | ';                 check "v0.13.10 is above v0.13.9"             "0 " "$rc $out"
+CMD='outranking_version v0.13.2'
 GIT_TAGS=""
-run '0 "0.1.0" | ';                          check "npm's lone-version string form"        "0 " "$rc $out"
-run '1  | npm error code E404';              check "first release (no package yet)"        "0 " "$rc $out"
-run '1  | npm error code E401';              check "npm read failure fails"                "1 " "$rc $out"
+run '1  | npm error code E404';    check "first release (no package yet)"        "0 " "$rc $out"
+run '1  | npm error code E401';    check "npm read failure fails"                "1 " "$rc $out"
 GIT_FAIL=1
-run '0 ["0.13.1"] | ';                       check "git read failure fails"                "1 " "$rc $out"
+run '0 0.13.1 | ';                 check "git read failure fails"                "1 " "$rc $out"
 GIT_FAIL=""
 CMD='outranking_version v0.14.0'
 GIT_TAGS="v0.14.0-rc1 v0.14.0"
-run '0 ["0.14.0-rc1"] | ';                   check "final is not outranked by its rc"      "0 " "$rc $out"
+run '0 0.13.1 | ';                 check "final is not outranked by its rc"      "0 " "$rc $out"
+CMD='outranking_version vnext'
+GIT_TAGS=""
+run '1  | npm error code E404';    check "a non-version tag is always outranked" "0 vnext" "$rc $out"
 
 CMD='npm_view_field "" dist-tags.latest'
 run "0 0.13.1 | ";            check "package-level field"          "0 0.13.1" "$rc $out"

@@ -8,15 +8,14 @@ PKG="${PKG:-wick-mcp}"
 NPM_TRANSIENT_RE="${NPM_TRANSIENT_RE:-E429|E5[0-9][0-9]|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ERR_SOCKET_TIMEOUT}"
 RETRY_SLEEP="${RETRY_SLEEP:-15}"
 
-# Prints `npm view $PKG@$1 $2 [flags...]` (or of $PKG itself when $1 is
-# empty; empty if it doesn't exist: npm says E404), retrying transient errors. Fails on
+# Prints `npm view $PKG@$1 $2` (or of $PKG itself when $1 is empty; empty
+# if it doesn't exist: npm says E404), retrying transient errors. Fails on
 # any other error.
 npm_view_field() {
   local version=$1 field=$2 out attempt spec="$PKG"
-  shift 2
   [ -n "$version" ] && spec="$PKG@$version"
   for attempt in 1 2 3 4; do
-    if out=$(npm view "$spec" "$field" "$@" 2>npm-view.err); then
+    if out=$(npm view "$spec" "$field" 2>npm-view.err); then
       printf '%s' "$out"
       return 0
     fi
@@ -123,26 +122,35 @@ FINAL_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 
 # Prints every final version (vX.Y.Z) that is released or being released:
 # the repo's tags (visible to every run from the moment they are pushed, so
-# overlapping runs agree) plus npm's versions (some have no tag). Stray
-# tags (vnext, v2) and prereleases are left out. Fails if either read does.
+# runs for tags pushed together agree) plus npm's dist-tags.latest (which
+# may have no tag, and unlike a published version can be moved with `npm
+# dist-tag add`). Stray tags (vnext, v2) and prereleases are left out.
+# Fails if either read does.
 final_versions() {
-  local tags versions
+  local tags npm_latest
   tags=$(git ls-remote --tags --refs origin 'v*') || return 1
-  versions=$(npm_view_field "" versions --json) || return 1
+  npm_latest=$(npm_view_field "" dist-tags.latest) || return 1
   {
     # shellcheck disable=SC2001 # a per-line edit
     sed 's#.*refs/tags/##' <<<"$tags"
-    # npm prints a lone version as a string, several as an array.
-    [ -z "$versions" ] || jq -r 'if type == "array" then .[] else . end | "v" + .' <<<"$versions"
+    [ -z "$npm_latest" ] || echo "v$npm_latest"
   } | grep -E "$FINAL_RE" || true
 }
 
 # Prints the highest final version above tag $1, or nothing if none is.
+# A tag that isn't vX.Y.Z is outranked by definition (it prints itself).
 # Fails if the versions can't be read. sort -V is safe here: prereleases,
 # which it would put after their final, are already filtered out.
 outranking_version() {
   local all top
+  [[ "$1" =~ $FINAL_RE ]] || { echo "$1"; return 0; }
   all=$(final_versions) || return 1
   top=$(printf '%s\n%s\n' "$all" "$1" | grep -E "$FINAL_RE" | sort -V | tail -1)
   [ "$top" = "$1" ] || echo "$top"
+}
+
+# How to make $1 Latest by hand once whatever outranked it is gone (a re-run
+# doesn't: Latest is only decided when a version is first released).
+latest_fix_hint() {
+  echo "If that version was abandoned, delete its tag (or move npm's latest back) and then run: gh release edit $1 --latest && npm dist-tag add $PKG@${1#v} latest"
 }
