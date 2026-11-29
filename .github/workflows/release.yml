@@ -221,9 +221,15 @@ jobs:
           if [ "$(jq -r .isDraft <<<"$view")" = true ]; then
             # Mark it Latest only if it is the highest released version, so
             # a backport to an older line doesn't take over releases/latest.
-            highest=$( { gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName'; echo "$TAG_NAME"; } | sort -V | tail -1)
+            # Prereleases (tags with "-") are never Latest, and are left out
+            # of the comparison (sort -V puts v1.0.0-rc1 after v1.0.0).
+            tags=$(gh release list --exclude-drafts --limit 200 --json tagName,isPrerelease \
+              --jq '.[] | select(.isPrerelease | not) | .tagName')
             latest=false
-            [ "$highest" = "$TAG_NAME" ] && latest=true
+            if [[ "$TAG_NAME" != *-* ]]; then
+              highest=$(printf '%s\n%s\n' "$tags" "$TAG_NAME" | grep -v -- - | sed '/^$/d' | sort -V | tail -1)
+              [ "$highest" = "$TAG_NAME" ] && latest=true
+            fi
             echo "All assets uploaded; publishing $TAG_NAME (latest=$latest)."
             gh release edit "$TAG_NAME" --draft=false --latest="$latest"
           fi
@@ -304,12 +310,25 @@ jobs:
             exit 0
           fi
           # stderr goes to a file first and is always shown, so npm's
-          # notices (provenance, "being processed") stay in the log.
-          rc=0
-          npm publish --access public 2>npm-publish.err || rc=$?
-          cat npm-publish.err >&2
+          # notices (provenance, "being processed") stay in the log. E409
+          # ("... before the previous package has been fully processed")
+          # means an earlier publish, possibly of another version, is still
+          # processing: retry with backoff.
+          deadline=$((SECONDS + 1200))
+          while :; do
+            rc=0
+            npm publish --access public 2>npm-publish.err || rc=$?
+            cat npm-publish.err >&2
+            [ "$rc" -eq 0 ] && break
+            if grep -qiE "E409|fully processed" npm-publish.err && [ "$SECONDS" -lt "$deadline" ]; then
+              echo "npm is still processing an earlier publish; retrying in 60s"
+              sleep 60
+              continue
+            fi
+            break
+          done
           if [ "$rc" -ne 0 ]; then
-            grep -qiE "previously published|E409|fully processed" npm-publish.err || exit 1
+            grep -qi "previously published" npm-publish.err || exit 1
             # A re-run while npm is still processing an earlier publish of
             # this version (invisible to npm view), or a version that was
             # published and unpublished (its number can't be reused).
@@ -319,7 +338,7 @@ jobs:
             fi
             echo "npm says $V was already published; waiting for it to become visible to verify it..."
             wait_published "$V" 1200
-            verify_published "$V" checksums.json
+            verify_published "$V" checksums.json 300
           fi
 
       - name: Publish to the MCP registry
@@ -331,7 +350,10 @@ jobs:
           # processed"); for 0.13.1 that took over 5 minutes, so wait up to
           # 20 (transient errors retried, others stop the step).
           source scripts/release-npm.sh
-          got=$(wait_field "${TAG_NAME#v}" mcpName 1200)
+          wait_published "${TAG_NAME#v}" 1200
+          # The version is visible; its mcpName should be too (allow a minute
+          # for CDN lag). Missing or wrong fails with the explicit message.
+          got=$(wait_field "${TAG_NAME#v}" mcpName 60) || got=""
           if [ "$got" != "io.github.wickproject/wick" ]; then
             echo "wick-mcp@${TAG_NAME#v} has mcpName '$got', expected io.github.wickproject/wick"
             exit 1

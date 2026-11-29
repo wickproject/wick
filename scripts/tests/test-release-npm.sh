@@ -50,10 +50,22 @@ check "wait outlasts a long transient outage" "0 " "$rc $out"
 CMD='wait_field 1.0.0 mcpName 5'
 run "0 io.x/y | " ;                      check "field read when present"          "0 io.x/y" "$rc $out"
 run "0  | " "1  | E404" "0 io.x/y | ";   check "empty or E404 field is retried"   "0 io.x/y" "$rc $out"
+run "1  | E404" "1  | E404" "1  | E401"; check "hard error after E404s fails"     "1 " "$rc $out"
+CMD='wait_field 1.0.0 mcpName 0'
+run "0  | ";                             check "empty field until deadline fails" "1 " "$rc $out"
 
+export UNPUBLISH_RECHECK=0
 CMD='was_unpublished 1.0.0'
-run '0 {"time":{"1.0.0":"t"},"versions":["0.9.0"]} | ';          check "unpublished detected"   "0 " "$rc $out"
+run '0 {"time":{"1.0.0":"t"},"versions":["0.9.0"]} | ' '0 {"time":{"1.0.0":"t"},"versions":["0.9.0"]} | '
+check "unpublished on both reads" "0 " "$rc $out"
+run '0 {"time":{"1.0.0":"t"},"versions":["0.9.0"]} | ' '0 {"time":{"1.0.0":"t"},"versions":["0.9.0","1.0.0"]} | '
+check "mid-processing read is not unpublished" "1 " "$rc $out"
 run '0 {"time":{"1.0.0":"t"},"versions":["0.9.0","1.0.0"]} | ';  check "published is not unpublished" "1 " "$rc $out"
+
+# verify_published with a corrupt download reports it as such.
+printf 'not a tarball' > bad.tgz
+printf '%s\n' "0 file://$PWD/bad.tgz | " > "$RESP"; err=$(verify_published 1.0.0 /dev/null 0 2>&1 >/dev/null); rc=$?
+check "corrupt tarball reported as invalid" "1 yes" "$rc $(grep -q 'not a valid package tarball' <<<"$err" && echo yes)"
 
 if [ "${REAL:-0}" = 1 ]; then
   PATH=${PATH#"$work/bin:"}

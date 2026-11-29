@@ -43,19 +43,25 @@ npm_version_state() {
 # field of a version that was just visible can briefly read as missing.
 # Any other npm error fails at once.
 wait_field() {
-  local version=$1 field=$2 limit=${3:-1200} out
-  local deadline=$((SECONDS + limit))
+  local version=$1 field=$2 limit=${3:-1200} out why
+  local start=$SECONDS deadline=$((SECONDS + limit))
   while :; do
     if out=$(npm view "$PKG@$version" "$field" 2>npm-view.err); then
       if [ -n "$out" ]; then printf '%s' "$out"; return 0; fi
-    elif ! grep -q E404 npm-view.err && ! grep -qE "$NPM_TRANSIENT_RE" npm-view.err; then
+      why="empty"
+    elif grep -q E404 npm-view.err; then
+      why="E404"
+    elif grep -qE "$NPM_TRANSIENT_RE" npm-view.err; then
+      why=$(grep -oE "$NPM_TRANSIENT_RE" npm-view.err | head -1)
+    else
       echo "npm view $PKG@$version $field failed:" >&2; cat npm-view.err >&2
       return 1
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "$PKG@$version $field was not visible on npm after ${limit}s" >&2
+      echo "$PKG@$version $field was not available on npm after ${limit}s (last: $why)" >&2
       return 1
     fi
+    echo "waiting for $PKG@$version $field ($((SECONDS - start))s, last: $why)" >&2
     sleep "$RETRY_SLEEP"
   done
 }
@@ -69,18 +75,25 @@ wait_published() {
 # `time` but not in `versions`, and never allows the number again. Errors
 # count as "no" (the caller then just waits).
 was_unpublished() {
-  local version=$1 meta
-  meta=$(npm view "$PKG" time versions --json 2>/dev/null) || return 1
-  jq -e --arg v "$version" '(.time | has($v)) and ((.versions // []) | index($v) | not)' <<<"$meta" > /dev/null
+  local version=$1 meta read
+  # Two reads a minute apart must agree: a packument caught mid-processing
+  # (or a stale CDN copy) can briefly show a new version in `time` only.
+  for read in 1 2; do
+    meta=$(npm view "$PKG" time versions --json 2>/dev/null) || return 1
+    jq -e --arg v "$version" '(.time | has($v)) and ((.versions // []) | index($v) | not)' <<<"$meta" > /dev/null || return 1
+    [ "$read" = 1 ] && sleep "${UNPUBLISH_RECHECK:-60}"
+  done
+  return 0
 }
 
 # Fails unless the checksums.json inside the published $PKG@$1 equals the
 # local checksums.json at $2 (built from this release's assets): otherwise
 # every install of that version fails its checksum check. $3 bounds the
-# wait for its tarball URL to be readable (default 300s).
+# wait for its tarball URL to be readable (default 60s; callers have
+# already seen the version).
 verify_published() {
   local version=$1 local_sums=$2 tarball
-  tarball=$(wait_field "$version" dist.tarball "${3:-300}") || return 1
+  tarball=$(wait_field "$version" dist.tarball "${3:-60}") || return 1
   if ! curl -fsSL --retry 3 --retry-delay 5 -o published.tgz "$tarball"; then
     echo "could not download $tarball" >&2
     return 1
