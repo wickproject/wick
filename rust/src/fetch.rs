@@ -150,9 +150,12 @@ pub async fn fetch(
     if render == RenderMode::Cef && !cef_installed {
         // Present but unable to start: the error below says why, and a
         // download wouldn't help.
-        if !crate::cef::renderer_present() && attempt_cef_install().await {
-            cef_installed = crate::cef::is_available();
+        if !crate::cef::renderer_present() {
+            attempt_cef_install().await;
         }
+        // Re-check either way: another fetch or process may have finished
+        // installing (or the libraries) meanwhile.
+        cef_installed = crate::cef::is_available();
         if !cef_installed {
             if crate::cef::renderer_present() {
                 anyhow::bail!(
@@ -611,7 +614,7 @@ async fn attempt_cef_install() -> bool {
     // Installed but unable to start (missing system libraries): a download
     // won't help, and the callers' hints say what will.
     if crate::cef::renderer_present() {
-        return false;
+        return crate::cef::is_available();
     }
     let policy = cef_install_policy();
     let consented = match policy {

@@ -194,7 +194,33 @@ mod linux {
             .build()?)
     }
 
+    /// Without a CA store (minimal container images), HTTPS fails with an
+    /// opaque TLS error; say what to install instead.
+    fn require_ca_store(base: &str) -> Result<()> {
+        if !base.starts_with("https://") {
+            return Ok(());
+        }
+        let stores = [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/ca-bundle.pem",
+            "/etc/ssl/cert.pem",
+        ];
+        if stores.iter().any(|p| Path::new(p).is_file()) {
+            return Ok(());
+        }
+        let cmd = if has("apt-get") {
+            "sudo apt-get update && sudo apt-get install -y ca-certificates"
+        } else if has("dnf") {
+            "sudo dnf install -y ca-certificates"
+        } else {
+            "install your distribution's ca-certificates package"
+        };
+        bail!("no CA certificates found, so the CEF renderer can't be downloaded over HTTPS. Install them with:\n  {cmd}")
+    }
+
     fn fetch_and_unpack(base: &str, name: &str, tmp: &Path, home: &Path, ref_name: &str) -> Result<()> {
+        require_ca_store(base)?;
         let client = client()?;
         let want = client
             .get(format!("{base}/{name}.sha256"))
