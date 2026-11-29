@@ -35,8 +35,8 @@ jobs:
 
   build-linux:
     runs-on: ubuntu-latest
-    # Same base as the release build (glibc 2.31).
-    container: rust:1-bullseye
+    # Same base as the release build (glibc 2.31); see release.yml.
+    container: rust:1-bullseye@sha256:4730e387a220a08a365c77da3096544dde214f9d796c16284d4be45438cad4a9
     steps:
       - uses: actions/checkout@v4
 
@@ -51,7 +51,10 @@ jobs:
         working-directory: rust
 
       - name: Check the binary runs on glibc 2.31
-        run: bash scripts/check-linux-binary.sh rust/target/debug/wick 2.31
+        run: |
+          bash scripts/check-linux-binary.sh 2.31 rust/target/debug/wick rust/lib/linux_amd64/libcronet.so
+          cp rust/lib/linux_amd64/libcronet.so rust/target/debug/
+          rust/target/debug/wick version
 
       - name: Build (reqwest fallback)
         run: cargo build

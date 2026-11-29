@@ -219,8 +219,10 @@
 <p><strong>macOS</strong> (Homebrew):</p>
 <pre><code><span class="cmd">brew tap</span> wickproject/wick <span class="cmd">&&</span> <span class="cmd">brew install</span> wick</code></pre>
 
-<p><strong>Linux</strong> (apt):</p>
-<pre><code><span class="cmd">curl</span> <span class="flag">-fsSL</span> https://wickproject.github.io/wick/apt/install.sh <span class="cmd">|</span> bash</code></pre>
+<p><strong>Linux x64</strong> (glibc 2.31+: Debian 11, Ubuntu 20.04 or newer), without Node:</p>
+<pre><code><span class="cmd">mkdir</span> <span class="flag">-p</span> ~/.local/lib/wick ~/.local/bin
+<span class="cmd">curl</span> <span class="flag">-fsSL</span> https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz <span class="cmd">|</span> tar xz <span class="flag">-C</span> ~/.local/lib/wick
+<span class="cmd">ln</span> <span class="flag">-sf</span> ~/.local/lib/wick/wick ~/.local/bin/wick</code></pre>
 
 <p><strong>macOS arm64 or Linux x64</strong> (npm):</p>
 <pre><code><span class="cmd">npm install -g</span> wick-mcp</code></pre>

@@ -26,15 +26,18 @@ fn main() {
             println!("cargo:rustc-link-lib=resolv");
 
         } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
-            // Linux amd64: dynamic link libcronet.so
-            // The .so must be next to the binary at runtime, or in LD_LIBRARY_PATH
+            // Linux amd64: dynamic link libcronet.so, found next to the
+            // binary ($ORIGIN, as the release tarball ships it), in the
+            // system library path (the .deb), or via LD_LIBRARY_PATH.
             println!("cargo:rustc-link-search=native={}/lib/linux_amd64", dir);
             println!("cargo:rustc-link-lib=dylib=cronet");
+            println!("cargo:rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
 
         } else if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") {
-            // Linux arm64: dynamic link libcronet.so
+            // Linux arm64: dynamic link libcronet.so (see amd64 above).
             println!("cargo:rustc-link-search=native={}/lib/linux_arm64", dir);
             println!("cargo:rustc-link-lib=dylib=cronet");
+            println!("cargo:rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
 
         } else {
             panic!(

@@ -29,9 +29,11 @@ brew tap wickproject/wick && brew install wick
 wick setup
 ```
 
-**Linux (apt):**
+**Linux x64 (glibc 2.31+: Debian 11, Ubuntu 20.04 or newer), without Node:**
 ```bash
-curl -fsSL https://wickproject.github.io/wick/apt/install.sh | bash
+mkdir -p ~/.local/lib/wick ~/.local/bin
+curl -fsSL https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz | tar xz -C ~/.local/lib/wick
+ln -sf ~/.local/lib/wick/wick ~/.local/bin/wick
 wick setup
 ```
 
