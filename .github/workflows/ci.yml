@@ -3,8 +3,26 @@ name: CI
 on:
   push:
     branches: [main]
+    # Docs-only changes don't need a build.
+    paths-ignore:
+      - "site/**"
+      - "**.md"
+      - "outreach/**"
+      - "agent-skill/**"
+      - "bench/**"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "site/**"
+      - "**.md"
+      - "outreach/**"
+      - "agent-skill/**"
+      - "bench/**"
+
+# A new push to a PR branch replaces its running CI; main keeps every run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-macos:
@@ -17,6 +35,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
       - name: Download libcronet.a (macOS arm64)
         run: bash scripts/download-libcronet-macos.sh
         working-directory: rust
@@ -25,8 +47,10 @@ jobs:
         run: cargo build --features cronet
         working-directory: rust
 
-      - name: Build (reqwest fallback)
-        run: cargo build
+      # The test job builds the non-Cronet variant on Linux; type-checking
+      # it here covers the macOS-only code paths without a second build.
+      - name: Check (reqwest fallback)
+        run: cargo check
         working-directory: rust
 
       - name: Verify
@@ -42,6 +66,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
       - name: Download libcronet.so (Linux amd64)
         run: bash scripts/download-cronet-linux.sh
         working-directory: rust
@@ -56,15 +84,9 @@ jobs:
           cp rust/lib/linux_amd64/libcronet.so rust/target/debug/
           rust/target/debug/wick version
 
-      - name: Build (reqwest fallback)
-        run: cargo build
-        working-directory: rust
-
+      # (The non-Cronet build is compiled and tested by the test job.)
       - name: Verify
-        run: |
-          target/debug/wick version
-          target/debug/wick --help
-        working-directory: rust
+        run: rust/target/debug/wick --help
 
   test:
     runs-on: ubuntu-latest
@@ -72,6 +94,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
 
       - name: Test (without Cronet)
         run: cargo test
