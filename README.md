@@ -34,10 +34,10 @@ wick setup
 mkdir -p ~/.local/lib/wick ~/.local/bin
 curl -fsSL https://github.com/wickproject/wick/releases/latest/download/wick-linux-amd64.tar.gz | tar xz -C ~/.local/lib/wick
 ln -sf ~/.local/lib/wick/wick ~/.local/bin/wick
-wick setup
+~/.local/bin/wick setup   # add ~/.local/bin to your PATH if it is not already
 ```
 
-**npm (macOS arm64, Linux x64):**
+**npm (macOS arm64, Linux x64 with glibc 2.31+):**
 ```bash
 npm install -g wick-mcp
 wick setup

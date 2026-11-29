@@ -90,11 +90,10 @@ struct McpCommand {
 
 /// Through the npm launcher (npm/bin/wick), register node plus the
 /// launcher rather than this binary: the binary lives in a version-specific
-/// directory that npm replaces on upgrade (and on Linux needs the
-/// launcher's LD_LIBRARY_PATH), and naming node explicitly works for MCP
-/// clients started from the GUI, whose PATH often has no `node`. The
-/// launcher passes both paths; otherwise (Homebrew, apt, a direct binary)
-/// register this binary.
+/// directory that npm replaces on upgrade, and naming node explicitly works
+/// for MCP clients started from the GUI, whose PATH often has no `node`.
+/// The launcher passes both paths; otherwise (Homebrew, the Linux tarball,
+/// a direct binary) register this binary.
 fn mcp_command() -> Result<McpCommand> {
     let file = |name: &str| {
         std::env::var_os(name)

@@ -7,6 +7,9 @@
 # versions (log10f@GLIBC_2.43 made 0.13.x fail to start on Debian 12 and
 # Ubuntu 24.04).
 set -euo pipefail
+if [ "$#" -lt 2 ] || ! [[ "$1" =~ ^[0-9]+\.[0-9]+$ ]]; then
+  echo "usage: $0 MAX_GLIBC FILE..." >&2; exit 2
+fi
 max=$1; shift
 command -v objdump >/dev/null || { echo "objdump not found (install binutils)" >&2; exit 1; }
 allowed='^(libcronet\.so|libgcc_s\.so\.1|libm\.so\.6|libc\.so\.6|ld-linux-x86-64\.so\.2|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1)$'
@@ -20,12 +23,14 @@ for f in "$@"; do
     echo "$f: no GLIBC symbol versions found; is it a glibc-linked binary?" >&2
     fail=1; continue
   fi
-  odd=$(grep -v '^GLIBC_[0-9][0-9.]*$' <<<"$names" | grep -v '^GLIBC_PRIVATE$' || true)
+  # GLIBC_PRIVATE ties a binary to the exact glibc it was built on.
+  odd=$(grep -v '^GLIBC_[0-9][0-9.]*$' <<<"$names" || true)
   if [ -n "$odd" ]; then
     echo "$f requires glibc features newer than a plain version can express: $odd" >&2
     fail=1
   fi
-  need=$(grep '^GLIBC_[0-9]' <<<"$names" | sed 's/^GLIBC_//' | sort -V | tail -1)
+  need=$(grep '^GLIBC_[0-9]' <<<"$names" | sed 's/^GLIBC_//' | sort -V | tail -1 || true)
+  [ -n "$need" ] || { echo "$f: no numeric GLIBC version found" >&2; fail=1; continue; }
   echo "$f: highest glibc version required: $need (allowed: $max)"
   if [ "$(printf '%s\n%s\n' "$need" "$max" | sort -V | tail -1)" != "$max" ]; then
     echo "$f needs glibc $need, above $max:" >&2

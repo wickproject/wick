@@ -43,7 +43,7 @@ wick setup
 
 **Linux:**
 ```bash
-curl -fsSL https://wickproject.github.io/wick/apt/install.sh | bash
+npm install -g wick-mcp
 wick setup
 ```
 
