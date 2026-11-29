@@ -119,14 +119,15 @@ mod linux {
         // in .cef-old: put it back before cleaning up.
         let ours = home.join("cef");
         let old = home.join(".cef-old");
-        if !ours.exists() && old.join("wick-renderer").is_file() {
-            let _ = std::fs::rename(&old, &ours);
+        let mut keep_old = false;
+        if std::fs::symlink_metadata(&ours).is_err() && old.join("wick-renderer").is_file() {
+            keep_old = std::fs::rename(&old, &ours).is_err();
         }
         // Leftovers from installs that were interrupted (Ctrl-C, SIGKILL).
         for entry in std::fs::read_dir(&home)?.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with(".cef-download") || name.starts_with(".cef-old") {
+            if name.starts_with(".cef-download") || (name.starts_with(".cef-old") && !keep_old) {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
@@ -158,11 +159,14 @@ mod linux {
         });
         let tmp = home.join(".cef-download");
         std::fs::create_dir_all(&tmp)?;
-        let result = fetch_and_unpack(&base, &name, &tmp, &home);
+        let updating = crate::cef::renderer_present();
+        let result = fetch_and_unpack(&base, &name, &tmp, &home, ref_name);
         let _ = std::fs::remove_dir_all(&tmp);
         result?;
-        let _ = std::fs::write(&version_file, format!("{ref_name}\n"));
         say!("CEF renderer installed in {}.", ours.display());
+        if updating {
+            say!("Restart any running wick servers to use it.");
+        }
         check_libs()
     }
 
@@ -176,7 +180,7 @@ mod linux {
             .build()?)
     }
 
-    fn fetch_and_unpack(base: &str, name: &str, tmp: &Path, home: &Path) -> Result<()> {
+    fn fetch_and_unpack(base: &str, name: &str, tmp: &Path, home: &Path, ref_name: &str) -> Result<()> {
         let client = client()?;
         let want = client
             .get(format!("{base}/{name}.sha256"))
@@ -212,6 +216,11 @@ mod linux {
         if !ok || !tmp.join("cef").join("wick-renderer").is_file() {
             bail!("{name} did not unpack to a cef/ directory with wick-renderer");
         }
+        // Marks this as the installer's bundle for this version (so an
+        // upgrade replaces it). Written before the swap, so an installed
+        // bundle always has it.
+        std::fs::write(tmp.join("cef").join("WICK_VERSION"), format!("{ref_name}\n"))
+            .context("writing WICK_VERSION")?;
         // Swap the new directory in, replacing a broken or older install.
         let dest = home.join("cef");
         let old = home.join(".cef-old");

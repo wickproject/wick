@@ -148,7 +148,9 @@ pub async fn fetch(
     // possible (non-TTY without WICK_AUTO_INSTALL_CEF=1, or install
     // failed).
     if render == RenderMode::Cef && !cef_installed {
-        if attempt_cef_install().await {
+        // Present but unable to start: the error below says why, and a
+        // download wouldn't help.
+        if !crate::cef::renderer_present() && attempt_cef_install().await {
             cef_installed = crate::cef::is_available();
         }
         if !cef_installed {
@@ -387,12 +389,16 @@ pub async fn fetch(
         // command. Re-check availability since the user may have just
         // installed via the prompt above.
         if !crate::cef::is_available() {
-            let hint = format!(
-                "HTTP {status}\n\n\
-                 This site blocked the request. Install the CEF renderer\n\
-                 for JS rendering and advanced stealth:\n\n\
-                 wick install cef"
-            );
+            let hint = if crate::cef::renderer_present() {
+                format!("HTTP {status}\n\nThis site blocked the request. {CEF_LIBS_MISSING}")
+            } else {
+                format!(
+                    "HTTP {status}\n\n\
+                     This site blocked the request. Install the CEF renderer\n\
+                     for JS rendering and advanced stealth:\n\n\
+                     wick install cef"
+                )
+            };
             return Ok(FetchResult {
                 content: hint, title: None,
                 url: url.to_string(), status_code: status, timing_ms,
@@ -486,7 +492,11 @@ pub async fn fetch(
         && render != RenderMode::Cronet
         && !crate::cef::is_available()
     {
-        content.push_str(CEF_NEEDED_HINT);
+        if crate::cef::renderer_present() {
+            content.push_str(&format!("\n\n---\n*Note: this page returned a JavaScript-only shell. {CEF_LIBS_MISSING}*\n"));
+        } else {
+            content.push_str(CEF_NEEDED_HINT);
+        }
     }
     let timing_ms = start.elapsed().as_millis() as u64;
     site_cache::record(host, "cronet", false, timing_ms);
@@ -551,6 +561,10 @@ fn is_plain_text(content_type: Option<&str>) -> bool {
 /// better but isn't installed. Mirrors the inline message the 403/503
 /// branch already emits; reused so the JS-shell branch tells the same
 /// story.
+/// For a CEF renderer that's installed but can't start.
+const CEF_LIBS_MISSING: &str = "The CEF renderer is installed but missing system libraries. \
+     Run `wick install cef` to see the command that installs them.";
+
 const CEF_NEEDED_HINT: &str =
     "\n\n---\n*Note: this page returned a JavaScript-only shell. \
      Install the CEF renderer to read its rendered content:*\n\n    wick install cef\n";
@@ -595,13 +609,12 @@ async fn attempt_cef_install() -> bool {
         return false;
     }
     // Installed but unable to start (missing system libraries): a download
-    // won't help. Say what will, once, and don't offer one.
+    // won't help. Say what will (once per process) and don't offer one.
     if crate::cef::renderer_present() {
-        eprintln!(
-            "The CEF renderer is installed but missing system libraries. \
-             Run `wick install cef` to see the command that installs them."
-        );
-        USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
+        static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !NOTED.swap(true, Ordering::Relaxed) {
+            eprintln!("{}", CEF_LIBS_MISSING);
+        }
         return false;
     }
     let policy = cef_install_policy();
