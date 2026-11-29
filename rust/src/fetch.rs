@@ -561,13 +561,13 @@ fn is_plain_text(content_type: Option<&str>) -> bool {
 /// better but isn't installed. Mirrors the inline message the 403/503
 /// branch already emits; reused so the JS-shell branch tells the same
 /// story.
-/// For a CEF renderer that's installed but can't start.
-const CEF_LIBS_MISSING: &str = "The CEF renderer is installed but missing system libraries. \
-     Run `wick install cef` to see the command that installs them.";
-
 const CEF_NEEDED_HINT: &str =
     "\n\n---\n*Note: this page returned a JavaScript-only shell. \
      Install the CEF renderer to read its rendered content:*\n\n    wick install cef\n";
+
+/// For a CEF renderer that's installed but can't start.
+const CEF_LIBS_MISSING: &str = "The CEF renderer is installed but missing system libraries. \
+     Run `wick install cef` to see the command that installs them.";
 
 /// Try to obtain a CEF render for `url`, installing CEF on demand if
 /// it's not already present and the user has consented (interactive TTY,
@@ -609,12 +609,8 @@ async fn attempt_cef_install() -> bool {
         return false;
     }
     // Installed but unable to start (missing system libraries): a download
-    // won't help. Say what will (once per process) and don't offer one.
+    // won't help, and the callers' hints say what will.
     if crate::cef::renderer_present() {
-        static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !NOTED.swap(true, Ordering::Relaxed) {
-            eprintln!("{}", CEF_LIBS_MISSING);
-        }
         return false;
     }
     let policy = cef_install_policy();

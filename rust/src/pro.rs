@@ -119,15 +119,24 @@ mod linux {
         // in .cef-old: put it back before cleaning up.
         let ours = home.join("cef");
         let old = home.join(".cef-old");
-        let mut keep_old = false;
+        // A symlink there whose target is gone counts as missing.
+        if std::fs::symlink_metadata(&ours).is_ok_and(|m| m.file_type().is_symlink()) && !ours.exists() {
+            let _ = std::fs::remove_file(&ours);
+        }
         if std::fs::symlink_metadata(&ours).is_err() && old.join("wick-renderer").is_file() {
-            keep_old = std::fs::rename(&old, &ours).is_err();
+            std::fs::rename(&old, &ours).with_context(|| {
+                format!(
+                    "restoring the previous CEF renderer from {} (move it to {} by hand)",
+                    old.display(),
+                    ours.display()
+                )
+            })?;
         }
         // Leftovers from installs that were interrupted (Ctrl-C, SIGKILL).
         for entry in std::fs::read_dir(&home)?.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with(".cef-download") || (name.starts_with(".cef-old") && !keep_old) {
+            if name.starts_with(".cef-download") || name.starts_with(".cef-old") {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
