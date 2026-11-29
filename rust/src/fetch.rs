@@ -171,7 +171,10 @@ pub async fn fetch(
                 );
             }
             if !crate::pro::cef_installable() {
-                anyhow::bail!("render=cef requested but {CEF_UNAVAILABLE}");
+                anyhow::bail!(
+                    "render=cef requested but there is no prebuilt Chromium (CEF) renderer for \
+                     this platform; build one with rust/cef/build-linux.sh, or use render=auto."
+                );
             }
             anyhow::bail!(
                 "render=cef requested but the CEF renderer is not installed. \
@@ -206,7 +209,9 @@ pub async fn fetch(
             }
             Err(e) => {
                 let timing_ms = start.elapsed().as_millis() as u64;
-                analytics::report_failure(host, 0, "cef_failed");
+                if crate::pro::cef_installable() || crate::cef::renderer_present() {
+            analytics::report_failure(host, 0, "cef_failed");
+        }
                 // Forced CEF: surface the failure rather than silently
                 // falling through to a transport the caller said not to use.
                 if render == RenderMode::Cef {
@@ -392,7 +397,9 @@ pub async fn fetch(
                 url: url.to_string(), status_code: 200, timing_ms,
             });
         }
-        analytics::report_failure(host, 0, "cef_failed");
+        if crate::pro::cef_installable() || crate::cef::renderer_present() {
+            analytics::report_failure(host, 0, "cef_failed");
+        }
     }
 
     if status == 403 || status == 503 {
@@ -697,8 +704,9 @@ mod install_seam {
     pub fn policy() -> super::InstallPolicy {
         super::InstallPolicy::Yes
     }
+    pub static INSTALLABLE: AtomicBool = AtomicBool::new(true);
     pub fn installable() -> bool {
-        true
+        INSTALLABLE.load(Ordering::SeqCst)
     }
 }
 
@@ -1612,6 +1620,7 @@ mod install_coordination_tests {
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn reset(delay_ms: u64, fail: bool) {
+        super::install_seam::INSTALLABLE.store(true, SeqCst);
         INSTALL_RUNNING.store(false, SeqCst);
         USER_DECLINED_INSTALL.store(false, SeqCst);
         *LAST_INSTALL_FAILURE.lock().unwrap() = None;
@@ -1620,6 +1629,17 @@ mod install_coordination_tests {
         INSTALLS.store(0, SeqCst);
         DELAY_MS.store(delay_ms, SeqCst);
         FAIL.store(fail, SeqCst);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn no_install_where_there_is_no_renderer() {
+        let _serial = SERIAL.lock().await;
+        reset(0, false);
+        super::install_seam::INSTALLABLE.store(false, SeqCst);
+        assert!(!attempt_cef_install(true).await);
+        assert!(!attempt_cef_install(false).await);
+        assert_eq!(INSTALLS.load(SeqCst), 0);
+        super::install_seam::INSTALLABLE.store(true, SeqCst);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -432,7 +432,11 @@ pub async fn status() -> Result<()> {
     } else {
         println!("Wick: unified open source (MIT)");
         println!("CEF renderer: not installed");
-        println!("  Run: wick install cef");
+        if cef_installable() {
+            println!("  Run: wick install cef");
+        } else {
+            println!("  No prebuilt renderer for this platform; build one with rust/cef/build-linux.sh");
+        }
     }
     Ok(())
 }
