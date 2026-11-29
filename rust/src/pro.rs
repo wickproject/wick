@@ -55,26 +55,28 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
             "https://raw.githubusercontent.com/wickproject/wick/{}/scripts/install-cef-mac.sh",
             ref_name
         );
-        let status = std::process::Command::new("bash")
-            // So a failed curl (offline, missing tag) fails the pipeline;
-            // bash reading an empty script would exit 0.
-            .args(["-o", "pipefail", "-c"])
-            .arg(format!("curl -fsSL {} | WICK_VERSION={} bash", script_url, version))
-            // In MCP mode stdin/stdout carry JSON-RPC: keep the installer
-            // off both. The CLI keeps its normal terminal output.
-            .stdin(if crate::analytics::is_mcp() { std::process::Stdio::null() } else { std::process::Stdio::inherit() })
-            // Same rule as say!: stdout only for `wick install cef` itself.
-            .stdout(
-                if CLI_INSTALL.load(std::sync::atomic::Ordering::Relaxed) && !crate::analytics::is_mcp() {
-                    std::process::Stdio::inherit()
-                } else {
-                    std::process::Stdio::from(std::io::stderr())
-                },
-            )
-            .status()?;
+        let to_stdout = CLI_INSTALL.load(std::sync::atomic::Ordering::Relaxed) && !crate::analytics::is_mcp();
+        let mcp = crate::analytics::is_mcp();
+        let cmd_line = format!("curl -fsSL {} | WICK_VERSION={} bash", script_url, version);
+        let run = cmd_line.clone();
+        // A long blocking download: keep it off the async workers.
+        let status = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("bash")
+                // So a failed curl (offline, missing tag) fails the pipeline;
+                // bash reading an empty script would exit 0.
+                .args(["-o", "pipefail", "-c", &run])
+                // In MCP mode stdin/stdout carry JSON-RPC: keep the installer
+                // off both. The CLI keeps its normal terminal output.
+                .stdin(if mcp { std::process::Stdio::null() } else { std::process::Stdio::inherit() })
+                // Same rule as say!: stdout only for `wick install cef` itself.
+                .stdout(if to_stdout { std::process::Stdio::inherit() } else { std::process::Stdio::from(std::io::stderr()) })
+                .status()
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("CEF installer task failed: {e}"))??;
         if !status.success() {
             say!("Auto-install failed. Run manually:");
-            say!("  curl -fsSL {} | WICK_VERSION={} bash", script_url, version);
+            say!("  {}", cmd_line);
             anyhow::bail!("the CEF installer script failed ({status})");
         }
     }

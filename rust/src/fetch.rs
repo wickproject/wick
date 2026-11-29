@@ -398,7 +398,9 @@ pub async fn fetch(
         // command. Re-check availability since the user may have just
         // installed via the prompt above.
         if !crate::cef::is_available() {
-            let hint = if crate::cef::renderer_present() {
+            let hint = if install_running() {
+                format!("HTTP {status}\n\nThis site blocked the request. {CEF_INSTALLING}")
+            } else if crate::cef::renderer_present() {
                 format!("HTTP {status}\n\nThis site blocked the request. {CEF_LIBS_MISSING}")
             } else {
                 format!(
@@ -501,7 +503,9 @@ pub async fn fetch(
         && render != RenderMode::Cronet
         && !crate::cef::is_available()
     {
-        if crate::cef::renderer_present() {
+        if install_running() {
+            content.push_str(&format!("\n\n---\n*Note: this page returned a JavaScript-only shell. {CEF_INSTALLING}*\n"));
+        } else if crate::cef::renderer_present() {
             content.push_str(&format!("\n\n---\n*Note: this page returned a JavaScript-only shell. {CEF_LIBS_MISSING}*\n"));
         } else {
             content.push_str(CEF_NEEDED_HINT);
@@ -574,6 +578,9 @@ const CEF_NEEDED_HINT: &str =
     "\n\n---\n*Note: this page returned a JavaScript-only shell. \
      Install the CEF renderer to read its rendered content:*\n\n    wick install cef\n";
 
+/// While an auto-install is running.
+const CEF_INSTALLING: &str = "The CEF renderer is being installed; retry in a few minutes to get the rendered page.";
+
 /// For a CEF renderer that's installed but can't start.
 const CEF_LIBS_MISSING: &str = "The CEF renderer is installed but missing system libraries. \
      Run `wick install cef` to see the command that installs them.";
@@ -636,9 +643,6 @@ async fn attempt_cef_install(wait: bool) -> bool {
         if crate::cef::is_available() {
             return true;
         }
-        if USER_DECLINED_INSTALL.load(Ordering::Relaxed) {
-            return false;
-        }
         if INSTALL_RUNNING.load(Ordering::Acquire) {
             if !wait {
                 return false;
@@ -646,13 +650,10 @@ async fn attempt_cef_install(wait: bool) -> bool {
             wait_for_install().await;
             continue;
         }
-        // After a failure, wait before trying again (but do retry: the user
-        // may have fixed the cause). Checked before prompting.
-        let failed_at = *LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner());
-        if failed_at.is_some_and(|t| t.elapsed() < INSTALL_RETRY_AFTER) {
+        if install_blocked() {
             return false;
         }
-        let _start = if wait {
+        let start = if wait {
             INSTALL_START.lock().await
         } else {
             match INSTALL_START.try_lock() {
@@ -660,46 +661,91 @@ async fn attempt_cef_install(wait: bool) -> bool {
                 Err(_) => return false,
             }
         };
-        // Someone else may have started or finished one while we waited.
+        // Re-check under the lock: another request may have started or
+        // finished an install, or the user may have declined, meanwhile.
         if INSTALL_RUNNING.load(Ordering::Acquire) || crate::cef::is_available() {
             continue;
         }
-        let consented = match cef_install_policy() {
-            InstallPolicy::Yes => true,
-            InstallPolicy::No => return false,
-            // A blocking stdin read: keep it off the async workers.
-            InstallPolicy::Prompt => tokio::task::spawn_blocking(prompt_user_for_install).await.unwrap_or(false),
-        };
-        if !consented {
-            USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
-            *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if install_blocked() {
             return false;
         }
-        INSTALL_RUNNING.store(true, Ordering::Release);
-        tokio::spawn(async {
-            let error = match crate::pro::activate(None).await {
-                Ok(()) if crate::cef::is_available() => None,
-                Ok(()) => Some(
-                    "the installer finished but the renderer isn't usable; run `wick install cef` for details"
-                        .to_string(),
-                ),
-                Err(e) => Some(format!("{e:#}")),
-            };
-            if let Some(e) = &error {
-                eprintln!("CEF install failed: {e}");
-                eprintln!("Continuing with Cronet-only fetch.");
-            }
-            *LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner()) =
-                error.as_ref().map(|_| std::time::Instant::now());
-            // Kept for the render=cef error: MCP clients don't show stderr.
-            *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = error;
-            INSTALL_RUNNING.store(false, Ordering::Release);
-            INSTALL_DONE.notify_waiters();
-        });
-        drop(_start);
+        // The decision (including a prompt) and the install run in a
+        // detached task holding the start lock, so cancelling this request
+        // can't orphan a prompt or lose the install's result.
+        let started = tokio::spawn(decide_and_install(start)).await.unwrap_or(false);
+        if !started {
+            return false;
+        }
         wait_for_install().await;
         return crate::cef::is_available();
     }
+}
+
+/// True when policy says not to try now: the user declined, or the last
+/// attempt failed less than INSTALL_RETRY_AFTER ago.
+fn install_blocked() -> bool {
+    if USER_DECLINED_INSTALL.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let failed_at = *LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner());
+    failed_at.is_some_and(|t| t.elapsed() < INSTALL_RETRY_AFTER)
+}
+
+/// Asks (per policy) and, if allowed, starts the install in the background.
+/// Returns whether an install was started.
+async fn decide_and_install(start: tokio::sync::MutexGuard<'static, ()>) -> bool {
+    use std::sync::atomic::Ordering;
+    let consented = match cef_install_policy() {
+        InstallPolicy::Yes => true,
+        InstallPolicy::No => false,
+        // A blocking stdin read: keep it off the async workers.
+        InstallPolicy::Prompt => tokio::task::spawn_blocking(prompt_user_for_install).await.unwrap_or(false),
+    };
+    if !consented {
+        if matches!(cef_install_policy(), InstallPolicy::Prompt) {
+            USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
+            *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        return false;
+    }
+    INSTALL_RUNNING.store(true, Ordering::Release);
+    drop(start);
+    tokio::spawn(async {
+        /// Clears the running flag and wakes waiters however the install
+        /// ends, a panic included (then it counts as a failure).
+        struct Finish(Option<Option<String>>);
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                let error = self.0.take().unwrap_or_else(|| Some("the CEF install task panicked".to_string()));
+                *LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner()) =
+                    error.as_ref().map(|_| std::time::Instant::now());
+                // Kept for the render=cef error: MCP clients don't show stderr.
+                *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = error;
+                INSTALL_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                INSTALL_DONE.notify_waiters();
+            }
+        }
+        let mut finish = Finish(None);
+        let error = match crate::pro::activate(None).await {
+            Ok(()) if crate::cef::is_available() => None,
+            Ok(()) => Some(
+                "the installer finished but the renderer isn't usable; run `wick install cef` for details"
+                    .to_string(),
+            ),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        if let Some(e) = &error {
+            eprintln!("CEF install failed: {e}");
+            eprintln!("Continuing with Cronet-only fetch.");
+        }
+        finish.0 = Some(error);
+    });
+    true
+}
+
+/// True while an auto-install is running (for hints).
+fn install_running() -> bool {
+    INSTALL_RUNNING.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// Waits until no install is running.
