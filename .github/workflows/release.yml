@@ -165,23 +165,28 @@ jobs:
           )
           echo "$GITHUB_SHA" > build-commit.txt
 
-          if ! view=$(gh release view "$TAG_NAME" --json assets 2>gh-view.err); then
+          source scripts/release-npm.sh
+          if ! view=$(gh release view "$TAG_NAME" --json assets,isDraft 2>gh-view.err); then
             if ! grep -qi "release not found" gh-view.err; then
               echo "gh release view failed:"; cat gh-view.err
               exit 1
             fi
             # A new release for a version npm already has would ship
-            # binaries its published checksums.json doesn't match.
-            if npm view "wick-mcp@${TAG_NAME#v}" version 2>/dev/null | grep -q .; then
+            # binaries its published checksums.json doesn't match. (A
+            # version npm is still processing can't be seen here; the
+            # publish job's checksum verification catches that case.)
+            state=$(npm_version_state "${TAG_NAME#v}")
+            if [ "$state" = published ]; then
               echo "wick-mcp@${TAG_NAME#v} is already on npm, pinned to the binaries of an earlier release; release a new version instead."
               exit 1
             fi
-            # Create it with the marker first, then upload the binaries
-            # below: a run that fails partway leaves a release a re-run of
-            # the same commit can complete.
-            echo "Creating release $TAG_NAME..."
-            gh release create "$TAG_NAME" build-commit.txt --title "$TAG_NAME" --generate-notes
-            view=$(gh release view "$TAG_NAME" --json assets)
+            # Create it as a draft with the marker first, then upload the
+            # binaries below and publish it once all are up: nothing is
+            # public until it is complete, and a run that fails partway
+            # leaves a draft a re-run of the same commit can complete.
+            echo "Creating draft release $TAG_NAME..."
+            gh release create "$TAG_NAME" build-commit.txt --draft --title "$TAG_NAME" --generate-notes
+            view=$(gh release view "$TAG_NAME" --json assets,isDraft)
           fi
 
           if ! jq -e '.assets[] | select(.name == "build-commit.txt" and .state == "uploaded")' <<<"$view" > /dev/null; then
@@ -213,6 +218,10 @@ jobs:
             echo "uploading ${#missing[@]} missing asset(s)..."
             gh release upload "$TAG_NAME" "${missing[@]}"
           fi
+          if [ "$(jq -r .isDraft <<<"$view")" = true ]; then
+            echo "All assets uploaded; publishing $TAG_NAME."
+            gh release edit "$TAG_NAME" --draft=false --latest
+          fi
 
   # Publishes wick-mcp to npm through trusted publishing (OIDC: no stored
   # token; npm verifies this workflow on wickproject/wick) and the matching
@@ -226,8 +235,6 @@ jobs:
       contents: read
       id-token: write
     env:
-      # npm errors worth retrying (rate limits, 5xx, network).
-      NPM_TRANSIENT_RE: "E429|E5[0-9][0-9]|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ERR_SOCKET_TIMEOUT"
       MCP_PUBLISHER_VERSION: v1.8.21
       MCP_PUBLISHER_SHA256: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59
     steps:
@@ -283,58 +290,28 @@ jobs:
           # Trusted publishing needs npm >= 11.5.1; pinned, since this step
           # holds the publish credential.
           npm install -g npm@12.2.3
-          # A version npm is still processing (minutes after a publish) is
-          # invisible to `npm view` but makes a second publish fail with
-          # "cannot publish over the previously published versions": treat
-          # that as already published too.
-          publish() {
-            # stderr goes to a file first (a tee process substitution could
-            # still be writing when the grep runs) and is always shown, so
-            # npm's notices (provenance, "being processed") stay in the log.
-            rc=0
-            npm publish --access public 2>npm-publish.err || rc=$?
-            cat npm-publish.err >&2
-            if [ "$rc" -ne 0 ]; then
-              if grep -qi "previously published" npm-publish.err; then
-                echo "npm says wick-mcp@${TAG_NAME#v} was already published: either it is still being processed (a re-run), or it was published and then unpublished, in which case this version number can't be reused. Continuing; the MCP step will fail if it never appears."
-              else
-                exit 1
-              fi
-            fi
-          }
-          # Decide on npm's exit status: stderr may hold harmless warnings.
-          # Transient registry errors get a few retries.
-          for attempt in 1 2 3 4; do
-            if out=$(npm view "wick-mcp@${TAG_NAME#v}" version 2>npm-view.err); then
-              view_ok=1; break
-            fi
-            view_ok=0
-            grep -qE "$NPM_TRANSIENT_RE" npm-view.err || break
-            [ "$attempt" -lt 4 ] || break
-            echo "transient npm error (attempt $attempt), retrying:"; cat npm-view.err
-            sleep 15
-          done
-          if [ "$view_ok" = 1 ]; then
-            if [ -n "$out" ]; then
-              # Already published: its checksums.json must match this
-              # release's assets, or installs of it fail verification.
-              tarball=$(npm view "wick-mcp@${TAG_NAME#v}" dist.tarball)
-              curl -fsSL "$tarball" | tar xzO package/checksums.json > published-checksums.json
-              if ! jq -e --slurpfile a checksums.json '.sha256 == $a[0].sha256' published-checksums.json > /dev/null; then
-                echo "wick-mcp@${TAG_NAME#v} on npm pins different binaries than this release has:"
-                echo "npm:";     jq .sha256 published-checksums.json
-                echo "release:"; jq .sha256 checksums.json
-                exit 1
-              fi
-              echo "wick-mcp@${TAG_NAME#v} is already published, with checksums matching this release; skipping."
-            else
-              publish
-            fi
-          elif grep -q E404 npm-view.err; then
-            publish
-          else
-            echo "npm view failed:"; cat npm-view.err
-            exit 1
+          source ../scripts/release-npm.sh
+          V="${TAG_NAME#v}"
+          state=$(npm_version_state "$V")
+          if [ "$state" = published ]; then
+            # Already published (a re-run): it must pin this release's assets.
+            verify_published "$V" checksums.json
+            exit 0
+          fi
+          # stderr goes to a file first and is always shown, so npm's
+          # notices (provenance, "being processed") stay in the log.
+          rc=0
+          npm publish --access public 2>npm-publish.err || rc=$?
+          cat npm-publish.err >&2
+          if [ "$rc" -ne 0 ]; then
+            grep -qi "previously published" npm-publish.err || exit 1
+            # A re-run while npm is still processing an earlier publish of
+            # this version (invisible to npm view), or a version that was
+            # published and unpublished (its number can't be reused). Wait
+            # for it to appear, then make sure it pins this release.
+            echo "npm says $V was already published; waiting for it to become visible to verify it..."
+            wait_published "$V" 1200
+            verify_published "$V" checksums.json
           fi
 
       - name: Publish to the MCP registry
@@ -344,29 +321,14 @@ jobs:
           # The MCP registry checks wick-mcp@VERSION's mcpName on npm. npm
           # processes a new publish asynchronously ("Your package is being
           # processed"); for 0.13.1 that took over 5 minutes, so wait up to
-          # 20. E404 means "not yet" and transient errors are retried; any
-          # other npm error stops the step.
-          deadline=$((SECONDS + 1200))
-          while :; do
-            # Decide on npm's exit status: stderr may hold harmless warnings.
-            if got=$(npm view "wick-mcp@${TAG_NAME#v}" mcpName 2>npm-view.err); then
-              [ "$got" = "io.github.wickproject/wick" ] && break
-              if [ -n "$got" ]; then
-                echo "wick-mcp@${TAG_NAME#v} has mcpName '$got', expected io.github.wickproject/wick"
-                exit 1
-              fi
-            elif grep -qE "$NPM_TRANSIENT_RE" npm-view.err; then
-              echo "transient npm error, retrying:"; cat npm-view.err
-            elif ! grep -q E404 npm-view.err; then
-              echo "npm view failed:"; cat npm-view.err
-              exit 1
-            fi
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "wick-mcp@${TAG_NAME#v} with mcpName io.github.wickproject/wick was not visible on npm after 20 minutes (last value: '${got}')"
-              exit 1
-            fi
-            sleep 15
-          done
+          # 20 (transient errors retried, others stop the step).
+          source scripts/release-npm.sh
+          wait_published "${TAG_NAME#v}" 1200
+          got=$(npm_view_field "${TAG_NAME#v}" mcpName)
+          if [ "$got" != "io.github.wickproject/wick" ]; then
+            echo "wick-mcp@${TAG_NAME#v} has mcpName '$got', expected io.github.wickproject/wick"
+            exit 1
+          fi
           curl -fsSL -o mcp-publisher.tar.gz \
             "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
           echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -

@@ -1,0 +1,58 @@
+#!/bin/bash
+# Tests scripts/release-npm.sh with a stub `npm` that replays scripted
+# responses, plus verify_published against the real published package when
+# REAL=1 (needs network): bash scripts/tests/test-release-npm.sh
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/bin"
+# Each call to the stub consumes the next line of $work/responses:
+# "<exit> <stdout> | <stderr>".
+cat > "$work/bin/npm" <<'STUB'
+#!/bin/bash
+line=$(head -n1 "$RESP"); sed -i.bak 1d "$RESP"
+code=${line%% *}; rest=${line#* }
+out=${rest%%|*}; err=${rest#*|}
+[ -n "${out// /}" ] && printf '%s\n' "${out% }"
+[ -n "${err// /}" ] && printf '%s\n' "${err# }" >&2
+exit "$code"
+STUB
+chmod +x "$work/bin/npm"
+export PATH="$work/bin:$PATH" RESP="$work/responses" RETRY_SLEEP=0
+cd "$work" || exit 1
+# shellcheck source=/dev/null
+. "$here/release-npm.sh"
+
+fail=0
+check() { # name expected actual
+  if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected [$2] got [$3]"; fail=1; fi
+}
+run() { # responses... ; then the command in $CMD
+  printf '%s\n' "$@" > "$RESP"
+  out=$(eval "$CMD" 2>/dev/null); rc=$?
+}
+
+CMD='npm_version_state 1.0.0'
+run "0 1.0.0 | npm warn Unknown user config"; check "published despite stderr warning" "0 published" "$rc $out"
+run "0  | npm warn something";               check "empty stdout is absent"           "0 absent" "$rc $out"
+run "1  | npm error code E404";              check "E404 is absent"                   "0 absent" "$rc $out"
+run "1  | npm error code E503" "0 1.0.0 | "; check "transient then published"         "0 published" "$rc $out"
+run "1  | npm error code E401";              check "auth error fails"                 "1 " "$rc $out"
+run "1  | E503" "1  | E503" "1  | E503" "1  | E503"; check "persistent transient fails" "1 " "$rc $out"
+
+CMD='wait_published 1.0.0 5'
+run "1  | E404" "1  | E404" "0 1.0.0 | "; check "waits through E404 until visible" "0 " "$rc $out"
+run "1  | E401";                         check "wait stops on hard error"         "1 " "$rc $out"
+
+if [ "${REAL:-0}" = 1 ]; then
+  PATH=${PATH#"$work/bin:"}
+  mkdir -p assets
+  gh release download v0.13.1 -R wickproject/wick -p wick-darwin-arm64.tar.gz -p wick-linux-amd64.tar.gz -D assets
+  node -e 'const fs=require("fs"),c=require("crypto");const s={};for(const f of fs.readdirSync("assets"))s[f]=c.createHash("sha256").update(fs.readFileSync("assets/"+f)).digest("hex");fs.writeFileSync("sums.json",JSON.stringify({version:"0.13.1",sha256:s}))'
+  verify_published 0.13.1 sums.json >/dev/null 2>&1; check "real 0.13.1 matches its release" 0 $?
+  jq '.sha256["wick-linux-amd64.tar.gz"]="00"' sums.json > bad.json
+  verify_published 0.13.1 bad.json >/dev/null 2>&1; check "tampered sums mismatch" 1 $?
+  verify_published 0.12.0 sums.json >/dev/null 2>&1; check "pre-checksums version fails clearly" 1 $?
+fi
+exit $fail
