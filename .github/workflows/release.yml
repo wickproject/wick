@@ -155,8 +155,44 @@ jobs:
             wick-linux-amd64.deb
             wick-renderer-linux-amd64.tar.gz
 
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    # Same Debian 11 (glibc 2.31) base as linux-amd64; the image is
+    # multi-arch, so this pulls its arm64 variant.
+    container: rust:1-bullseye@sha256:4730e387a220a08a365c77da3096544dde214f9d796c16284d4be45438cad4a9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Download libcronet.so
+        run: bash scripts/download-cronet-linux.sh
+        working-directory: rust
+
+      - name: Build release
+        run: cargo build --release --features cronet
+        working-directory: rust
+
+      - name: Strip binary
+        run: strip rust/target/release/wick
+
+      - name: Check the binary runs on glibc 2.31
+        run: |
+          bash scripts/check-linux-binary.sh 2.31 rust/target/release/wick rust/lib/linux_arm64/libcronet.so
+          cp rust/lib/linux_arm64/libcronet.so rust/target/release/
+          rust/target/release/wick version
+
+      - name: Package tarball (binary + libcronet.so)
+        run: |
+          tar czf wick-linux-arm64.tar.gz -C rust/target/release wick libcronet.so -C "$GITHUB_WORKSPACE" LICENSE
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64
+          path: wick-linux-arm64.tar.gz
+
   release:
-    needs: [build-macos-arm64, build-linux-amd64]
+    needs: [build-macos-arm64, build-linux-amd64, build-linux-arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -187,6 +223,7 @@ jobs:
             linux-amd64/wick-linux-amd64.tar.gz
             linux-amd64/wick-linux-amd64.deb
             linux-amd64/wick-renderer-linux-amd64.tar.gz
+            linux-arm64/wick-linux-arm64.tar.gz
           )
           echo "$GITHUB_SHA" > build-commit.txt
 
@@ -319,7 +356,7 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           gh release download "$TAG_NAME" -R "$GITHUB_REPOSITORY" \
-            -p wick-darwin-arm64.tar.gz -p wick-linux-amd64.tar.gz -D assets
+            -p wick-darwin-arm64.tar.gz -p wick-linux-amd64.tar.gz -p wick-linux-arm64.tar.gz -D assets
           # shellcheck disable=SC2016 # the node -e script is single-quoted on purpose
           node -e '
             const fs = require("fs"), crypto = require("crypto"), path = require("path");
@@ -327,7 +364,7 @@ jobs:
             for (const f of fs.readdirSync("assets")) {
               sha256[f] = crypto.createHash("sha256").update(fs.readFileSync(path.join("assets", f))).digest("hex");
             }
-            for (const f of ["wick-darwin-arm64.tar.gz", "wick-linux-amd64.tar.gz"]) {
+            for (const f of ["wick-darwin-arm64.tar.gz", "wick-linux-amd64.tar.gz", "wick-linux-arm64.tar.gz"]) {
               if (!sha256[f]) { console.error(`missing release asset ${f}`); process.exit(1); }
             }
             const version = require("./npm/package.json").version;

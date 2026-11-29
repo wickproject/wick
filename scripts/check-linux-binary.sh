@@ -16,7 +16,7 @@ if [ "$#" -lt 2 ] || ! [[ "$1" =~ ^[0-9]+\.[0-9]+$ ]]; then
 fi
 max=$1; shift
 command -v objdump >/dev/null || { echo "objdump not found (install binutils)" >&2; exit 1; }
-allowed='^(libcronet\.so|libcef\.so|libgcc_s\.so\.1|libm\.so\.6|libc\.so\.6|ld-linux-x86-64\.so\.2|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1)$'
+allowed='^(libcronet\.so|libcef\.so|libgcc_s\.so\.1|libm\.so\.6|libc\.so\.6|ld-linux-x86-64\.so\.2|ld-linux-aarch64\.so\.1|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1)$'
 fail=0
 for f in "$@"; do
   # Every GLIBC_* name the file requires: versioned symbols plus the

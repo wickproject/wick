@@ -170,6 +170,12 @@ pub async fn fetch(
                      (Wick retries the install after 5 minutes; `wick install cef` retries now.)"
                 );
             }
+            if !crate::pro::cef_installable() {
+                anyhow::bail!(
+                    "render=cef requested but there is no prebuilt Chromium (CEF) renderer for \
+                     this platform; build one with rust/cef/build-linux.sh, or use render=auto."
+                );
+            }
             anyhow::bail!(
                 "render=cef requested but the CEF renderer is not installed. \
                  Run `wick install cef` first, or set WICK_AUTO_INSTALL_CEF=1 \
@@ -203,7 +209,9 @@ pub async fn fetch(
             }
             Err(e) => {
                 let timing_ms = start.elapsed().as_millis() as u64;
-                analytics::report_failure(host, 0, "cef_failed");
+                if crate::pro::cef_installable() || crate::cef::renderer_present() {
+            analytics::report_failure(host, 0, "cef_failed");
+        }
                 // Forced CEF: surface the failure rather than silently
                 // falling through to a transport the caller said not to use.
                 if render == RenderMode::Cef {
@@ -352,11 +360,18 @@ pub async fn fetch(
                 ok: false, status, timing_ms,
             });
             return Ok(FetchResult {
-                content: "This page returned a CAPTCHA or browser challenge. \
-                          The content could not be extracted automatically.\n\
-                          Install wick-captcha to solve CAPTCHAs interactively, \
-                          or `wick install cef` for JS-rendered challenges."
-                    .to_string(),
+                content: if crate::pro::cef_installable() {
+                    "This page returned a CAPTCHA or browser challenge. \
+                     The content could not be extracted automatically.\n\
+                     Install wick-captcha to solve CAPTCHAs interactively, \
+                     or `wick install cef` for JS-rendered challenges."
+                        .to_string()
+                } else {
+                    format!(
+                        "This page returned a CAPTCHA or browser challenge. \
+                         The content could not be extracted automatically: {CEF_UNAVAILABLE}"
+                    )
+                },
                 title: None, url: url.to_string(), status_code: status, timing_ms,
             });
         }
@@ -382,7 +397,9 @@ pub async fn fetch(
                 url: url.to_string(), status_code: 200, timing_ms,
             });
         }
-        analytics::report_failure(host, 0, "cef_failed");
+        if crate::pro::cef_installable() || crate::cef::renderer_present() {
+            analytics::report_failure(host, 0, "cef_failed");
+        }
     }
 
     if status == 403 || status == 503 {
@@ -402,6 +419,8 @@ pub async fn fetch(
                 format!("HTTP {status}\n\nThis site blocked the request. {CEF_INSTALLING}")
             } else if crate::cef::renderer_present() {
                 format!("HTTP {status}\n\nThis site blocked the request. {CEF_LIBS_MISSING}")
+            } else if !crate::pro::cef_installable() {
+                format!("HTTP {status}\n\nThis site blocked the request, and {CEF_UNAVAILABLE}")
             } else {
                 format!(
                     "HTTP {status}\n\n\
@@ -507,6 +526,8 @@ pub async fn fetch(
             content.push_str(&format!("\n\n---\n*Note: this page returned a JavaScript-only shell. {CEF_INSTALLING}*\n"));
         } else if crate::cef::renderer_present() {
             content.push_str(&format!("\n\n---\n*Note: this page returned a JavaScript-only shell. {CEF_LIBS_MISSING}*\n"));
+        } else if !crate::pro::cef_installable() {
+            content.push_str(&format!("\n\n---\n*Note: this page returned a JavaScript-only shell, and {CEF_UNAVAILABLE}*\n"));
         } else {
             content.push_str(CEF_NEEDED_HINT);
         }
@@ -577,6 +598,9 @@ fn is_plain_text(content_type: Option<&str>) -> bool {
 const CEF_NEEDED_HINT: &str =
     "\n\n---\n*Note: this page returned a JavaScript-only shell. \
      Install the CEF renderer to read its rendered content:*\n\n    wick install cef\n";
+
+/// Where there's no CEF renderer to install (Linux arm64, Intel macOS).
+const CEF_UNAVAILABLE: &str = "there is no Chromium (CEF) renderer for this platform yet, so results are from Wick's network fetch only.";
 
 /// While an auto-install is running.
 const CEF_INSTALLING: &str = "The CEF renderer is being installed; retry in a few minutes to get the rendered page.";
@@ -649,6 +673,9 @@ mod install_seam {
     pub fn policy() -> super::InstallPolicy {
         super::cef_install_policy()
     }
+    pub fn installable() -> bool {
+        crate::pro::cef_installable()
+    }
 }
 
 #[cfg(test)]
@@ -677,10 +704,17 @@ mod install_seam {
     pub fn policy() -> super::InstallPolicy {
         super::InstallPolicy::Yes
     }
+    pub static INSTALLABLE: AtomicBool = AtomicBool::new(true);
+    pub fn installable() -> bool {
+        INSTALLABLE.load(Ordering::SeqCst)
+    }
 }
 
 async fn attempt_cef_install(wait: bool) -> bool {
     use std::sync::atomic::Ordering;
+    if !install_seam::installable() {
+        return install_seam::available();
+    }
     // Installed but unable to start (missing system libraries): a download
     // won't help, and the callers' hints say what will. (Not while an
     // install is running: its files can appear before it's done.)
@@ -1586,6 +1620,7 @@ mod install_coordination_tests {
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn reset(delay_ms: u64, fail: bool) {
+        super::install_seam::INSTALLABLE.store(true, SeqCst);
         INSTALL_RUNNING.store(false, SeqCst);
         USER_DECLINED_INSTALL.store(false, SeqCst);
         *LAST_INSTALL_FAILURE.lock().unwrap() = None;
@@ -1594,6 +1629,17 @@ mod install_coordination_tests {
         INSTALLS.store(0, SeqCst);
         DELAY_MS.store(delay_ms, SeqCst);
         FAIL.store(fail, SeqCst);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn no_install_where_there_is_no_renderer() {
+        let _serial = SERIAL.lock().await;
+        reset(0, false);
+        super::install_seam::INSTALLABLE.store(false, SeqCst);
+        assert!(!attempt_cef_install(true).await);
+        assert!(!attempt_cef_install(false).await);
+        assert_eq!(INSTALLS.load(SeqCst), 0);
+        super::install_seam::INSTALLABLE.store(true, SeqCst);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

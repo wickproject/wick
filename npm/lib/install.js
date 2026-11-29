@@ -19,6 +19,7 @@ const PLATFORM = `${process.platform}-${process.arch}`;
 const ASSETS = {
   "darwin-arm64": { file: "wick-darwin-arm64.tar.gz", lib: false },
   "linux-x64": { file: "wick-linux-amd64.tar.gz", lib: true },
+  "linux-arm64": { file: "wick-linux-arm64.tar.gz", lib: true },
 };
 
 // Release assets live on GitHub. WICK_NPM_DOWNLOAD_BASE overrides the base

@@ -25,7 +25,7 @@ if (!sums || typeof sums !== "object" || Array.isArray(sums)) {
   console.error("checksums.json must be an object with version and sha256 fields.");
   process.exit(1);
 }
-const missing = ["wick-darwin-arm64.tar.gz", "wick-linux-amd64.tar.gz"].filter(f => !/^[0-9a-f]{64}$/.test(sums.sha256?.[f] || ""));
+const missing = ["wick-darwin-arm64.tar.gz", "wick-linux-amd64.tar.gz", "wick-linux-arm64.tar.gz"].filter(f => !/^[0-9a-f]{64}$/.test(sums.sha256?.[f] || ""));
 if (sums.version !== version || missing.length) {
   console.error(`checksums.json does not match wick-mcp ${version}: version ${sums.version}, missing ${missing.join(", ") || "none"}.`);
   process.exit(1);
