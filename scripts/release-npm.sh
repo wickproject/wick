@@ -8,14 +8,15 @@ PKG="${PKG:-wick-mcp}"
 NPM_TRANSIENT_RE="${NPM_TRANSIENT_RE:-E429|E5[0-9][0-9]|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ERR_SOCKET_TIMEOUT}"
 RETRY_SLEEP="${RETRY_SLEEP:-15}"
 
-# Prints `npm view $PKG@$1 $2` (or of $PKG itself when $1 is empty; empty
-# if it doesn't exist: npm says E404), retrying transient errors. Fails on
+# Prints `npm view $PKG@$1 $2 [flags...]` (or of $PKG itself when $1 is
+# empty; empty if it doesn't exist: npm says E404), retrying transient errors. Fails on
 # any other error.
 npm_view_field() {
   local version=$1 field=$2 out attempt spec="$PKG"
+  shift 2
   [ -n "$version" ] && spec="$PKG@$version"
   for attempt in 1 2 3 4; do
-    if out=$(npm view "$spec" "$field" 2>npm-view.err); then
+    if out=$(npm view "$spec" "$field" "$@" 2>npm-view.err); then
       printf '%s' "$out"
       return 0
     fi
@@ -118,20 +119,30 @@ verify_published() {
   echo "$PKG@$version on npm matches this release's checksums."
 }
 
-# Prints the tags of the repo's published (non-draft) GitHub releases that
-# aren't prereleases, one per line ($GH_REPO or the current repo). Fails if
-# they can't be listed. Only shipped releases count: a tag whose run failed
-# must not outrank the hotfix shipped instead.
-released_tags() {
-  gh release list --exclude-drafts --limit 200 --json tagName,isPrerelease \
-    --jq '.[] | select(.isPrerelease | not) | .tagName'
+FINAL_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+
+# Prints every final version (vX.Y.Z) that is released or being released:
+# the repo's tags (visible to every run from the moment they are pushed, so
+# overlapping runs agree) plus npm's versions (some have no tag). Stray
+# tags (vnext, v2) and prereleases are left out. Fails if either read does.
+final_versions() {
+  local tags versions
+  tags=$(git ls-remote --tags --refs origin 'v*') || return 1
+  versions=$(npm_view_field "" versions --json) || return 1
+  {
+    # shellcheck disable=SC2001 # a per-line edit
+    sed 's#.*refs/tags/##' <<<"$tags"
+    # npm prints a lone version as a string, several as an array.
+    [ -z "$versions" ] || jq -r 'if type == "array" then .[] else . end | "v" + .' <<<"$versions"
+  } | grep -E "$FINAL_RE" || true
 }
 
-# True if tag $1 is a final release (vX.Y.Z) at or above every vX.Y.Z tag
-# in $2 (one per line). Anything else in $2 (prereleases, which sort -V
-# puts after their final, or stray tags like "vnext") is ignored.
-is_highest_release() {
-  local tag=$1 tags=$2 re='^v[0-9]+\.[0-9]+\.[0-9]+$'
-  [[ "$tag" =~ $re ]] || return 1
-  [ "$(printf '%s\n%s\n' "$tags" "$tag" | grep -E "$re" | sort -V | tail -1)" = "$tag" ]
+# Prints the highest final version above tag $1, or nothing if none is.
+# Fails if the versions can't be read. sort -V is safe here: prereleases,
+# which it would put after their final, are already filtered out.
+outranking_version() {
+  local all top
+  all=$(final_versions) || return 1
+  top=$(printf '%s\n%s\n' "$all" "$1" | grep -E "$FINAL_RE" | sort -V | tail -1)
+  [ "$top" = "$1" ] || echo "$top"
 }

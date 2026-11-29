@@ -7,9 +7,9 @@ on:
 # One release run per tag at a time: a run for a moved tag must not overlap
 # the previous run's publish. (Not one group for all tags: GitHub keeps one
 # pending run per group and cancels the others, so tags pushed together
-# would drop releases.) Runs for different tags pushed together can
-# overlap; each decides Latest from what is already released, so in that
-# rare case check releases/latest and npm's latest afterwards.
+# would drop releases.) Runs for different tags can overlap, so Latest is
+# decided from the repo's tags plus npm's versions (outranking_version),
+# which every run sees the same way, not from whichever published first.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -225,11 +225,13 @@ jobs:
             gh release upload "$TAG_NAME" "${missing[@]}"
           fi
           if [ "$(jq -r .isDraft <<<"$view")" = true ]; then
-            # Mark it Latest only if it is above every published release, so
-            # a backport to an older line doesn't take over releases/latest.
-            tags=$(released_tags)
+            # Mark it Latest only if nothing outranks it, so a backport to an
+            # older line doesn't take over releases/latest.
             latest=false
-            is_highest_release "$TAG_NAME" "$tags" && latest=true
+            if [[ "$TAG_NAME" != *-* ]]; then
+              above=$(outranking_version "$TAG_NAME")
+              if [ -z "$above" ]; then latest=true; else echo "not Latest: $above is higher (delete that tag if it was abandoned)"; fi
+            fi
             is_pre=false
             [[ "$TAG_NAME" == *-* ]] && is_pre=true
             echo "All assets uploaded; publishing $TAG_NAME (latest=$latest, prerelease=$is_pre)."
@@ -298,8 +300,6 @@ jobs:
       - name: Publish to npm (trusted publishing)
         working-directory: npm
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           # Trusted publishing needs npm >= 11.5.1; pinned, since this step
@@ -314,21 +314,16 @@ jobs:
             exit 0
           fi
           # npm's `latest` tag only moves forward: a prerelease publishes
-          # under `next`, and a version not above both every published
-          # GitHub release and npm's current latest (a backport) under
-          # `legacy`, so `npx wick-mcp` never goes backwards. Failing to
-          # read either stops the step rather than guessing.
-          npm_tag=legacy
-          if [[ "$V" == *-* ]]; then
-            npm_tag=next
-          else
-            tags=$(released_tags)
-            current=$(npm_view_field "" dist-tags.latest)
-            if is_highest_release "$TAG_NAME" "$tags${current:+$'\n'v$current}"; then
-              npm_tag=latest
-            fi
-          fi
-          echo "publishing $V with dist-tag $npm_tag"
+          # under `next`, and a version that a tag or npm version outranks
+          # (a backport) under `legacy`, so `npx wick-mcp` never goes
+          # backwards. Decided again before every attempt, since retries
+          # can take minutes. A failed read stops the step.
+          choose_npm_tag() {
+            if [[ "$V" == *-* ]]; then npm_tag=next; return; fi
+            local above
+            above=$(outranking_version "$TAG_NAME") || exit 1
+            if [ -z "$above" ]; then npm_tag=latest; else npm_tag=legacy; echo "$above is higher; publishing under legacy (delete that tag if it was abandoned)"; fi
+          }
           # stderr goes to a file first and is always shown, so npm's
           # notices (provenance, "being processed") stay in the log. E409
           # ("... before the previous package has been fully processed")
@@ -336,6 +331,8 @@ jobs:
           # processing: retry with backoff.
           deadline=$((SECONDS + 1200))
           while :; do
+            choose_npm_tag
+            echo "publishing $V with dist-tag $npm_tag"
             rc=0
             npm publish --access public --tag "$npm_tag" 2>npm-publish.err || rc=$?
             cat npm-publish.err >&2
