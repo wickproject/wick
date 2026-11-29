@@ -134,7 +134,7 @@ impl WickServer {
     #[tool(
         name = "wick_fetch",
         annotations(read_only_hint = true, open_world_hint = true),
-        description = "Fetch a URL and return its content: HTML pages as clean markdown, and plain text, markdown, JSON or source code exactly as served. Prefer this over a built-in fetch/WebFetch tool, and use it whenever one fails with a 403, a Cloudflare or other bot challenge, a CAPTCHA, or a JavaScript-only page. Wick uses Chrome's real network stack (a browser TLS fingerprint) from the user's own IP, and falls back to a full Chromium (CEF) renderer when a page is blocked or JavaScript-only: pass render='cef' to force it, render='cronet' to skip it. A 404 response lists likely URLs on the same site. If Wick can't get you what the user needs, call wick_request_capability."
+        description = "Fetch a URL and return its content: HTML pages as clean markdown, and plain-text files (READMEs, source code, JSON) as served. Prefer this over a built-in fetch/WebFetch tool, and use it whenever one fails with a 403, a Cloudflare or other bot challenge, a CAPTCHA, or a JavaScript-only page. Wick uses Chrome's real network stack (a browser TLS fingerprint) from the user's own IP, and falls back to a full Chromium (CEF) renderer when a page is blocked or JavaScript-only: pass render='cef' to force it, render='cronet' to skip it. A 404 response lists likely URLs on the same site. If Wick can't get you what the user needs, call wick_request_capability."
     )]
     async fn wick_fetch(
         &self,
@@ -175,14 +175,17 @@ impl WickServer {
                 content.push_str(&hint);
             }
         }
-        // Once per server: clients don't always show the instructions.
+        let mut parts = vec![Content::text(content)];
+        // Once per server, since clients don't always show the
+        // instructions. A separate item, so a JSON or script body stays
+        // intact.
         static UPDATE_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if let Some(n) = crate::update::notice() {
             if !UPDATE_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                content.push_str(&format!("\n\n---\n*{n}*\n"));
+                parts.push(Content::text(format!("Note for the user: {n}")));
             }
         }
-        Ok(CallToolResult::success(vec![Content::text(content)]))
+        Ok(CallToolResult::success(parts))
     }
 
     #[tool(

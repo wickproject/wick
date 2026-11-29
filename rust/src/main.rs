@@ -381,7 +381,6 @@ async fn main() -> Result<()> {
             if let Some(n) = update::notice() {
                 eprintln!("{n}");
             }
-            update::refresh_in_background();
             Ok(())
         }
     }

@@ -404,20 +404,19 @@ pub async fn fetch(
             ok: false, status, timing_ms,
         });
         // The most common miss on GitHub is guessing the default branch
-        // (main vs master). Try the other one before giving up.
+        // (main vs master). Check the other one and point to it, but keep
+        // the 404: that branch may be an abandoned one with stale files.
         if status == 404 {
             if let Some(alt) = github_raw_other_branch(&parsed) {
-                if let Ok(r) = client.get(&alt).await {
-                    if r.status == 200 {
-                        return Ok(FetchResult {
-                            content: format!(
-                                "Note: {url} was not found (404); this is {alt}, the same path on the other default branch.\n\n{}",
-                                r.body
-                            ),
-                            title: None, url: alt, status_code: 200,
-                            timing_ms: start.elapsed().as_millis() as u64,
-                        });
-                    }
+                if matches!(client.get(&alt).await, Ok(r) if r.status == 200) {
+                    return Ok(FetchResult {
+                        content: format!(
+                            "HTTP 404: {body}\n\nThe same path exists on the other default branch \
+                             (check it is the branch you want): {alt}"
+                        ),
+                        title: None, url: url.to_string(), status_code: status,
+                        timing_ms: start.elapsed().as_millis() as u64,
+                    });
                 }
             }
         }
