@@ -608,7 +608,12 @@ async fn cef_render_or_install(
 }
 
 static LAST_INSTALL_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-static LAST_INSTALL_FAILURE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+struct InstallState {
+    in_progress: bool,
+    failed_at: Option<std::time::Instant>,
+}
+static INSTALL_STATE: std::sync::Mutex<InstallState> =
+    std::sync::Mutex::new(InstallState { in_progress: false, failed_at: None });
 const INSTALL_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 static USER_DECLINED_INSTALL: std::sync::atomic::AtomicBool =
@@ -626,6 +631,15 @@ async fn attempt_cef_install() -> bool {
     if crate::cef::renderer_present() {
         return crate::cef::is_available();
     }
+    // One attempt at a time, and after a failure wait before trying again
+    // (but do retry: the user may have fixed the cause). Checked before any
+    // prompt, so a user isn't asked again while it can't run.
+    {
+        let state = INSTALL_STATE.lock().unwrap_or_else(|p| p.into_inner());
+        if state.in_progress || state.failed_at.is_some_and(|t| t.elapsed() < INSTALL_RETRY_AFTER) {
+            return false;
+        }
+    }
     let policy = cef_install_policy();
     let consented = match policy {
         InstallPolicy::Yes => true,
@@ -634,31 +648,32 @@ async fn attempt_cef_install() -> bool {
     };
     if !consented {
         USER_DECLINED_INSTALL.store(true, Ordering::Relaxed);
+        *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = None;
         return false;
     }
-    // After a failure, wait before trying again (a download per fetch would
-    // be wasteful), but do retry: the user may have fixed the cause.
     {
-        let last = LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner());
-        if last.is_some_and(|t| t.elapsed() < INSTALL_RETRY_AFTER) {
+        let mut state = INSTALL_STATE.lock().unwrap_or_else(|p| p.into_inner());
+        if state.in_progress {
             return false;
         }
+        state.in_progress = true;
     }
     *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    let installed = match crate::pro::activate(None).await {
-        Ok(()) => crate::cef::is_available(),
-        Err(e) => {
-            eprintln!("CEF install failed: {e:#}");
-            // Kept for the render=cef error: MCP clients don't show stderr.
-            *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("{e:#}"));
-            false
-        }
+    let error = match crate::pro::activate(None).await {
+        Ok(()) if crate::cef::is_available() => None,
+        Ok(()) => Some("the installer finished but the renderer isn't usable; run `wick install cef` for details".to_string()),
+        Err(e) => Some(format!("{e:#}")),
     };
-    *LAST_INSTALL_FAILURE.lock().unwrap_or_else(|p| p.into_inner()) =
-        if installed { None } else { Some(std::time::Instant::now()) };
-    if !installed {
+    let installed = error.is_none();
+    if let Some(e) = &error {
+        eprintln!("CEF install failed: {e}");
         eprintln!("Continuing with Cronet-only fetch.");
     }
+    // Kept for the render=cef error: MCP clients don't show stderr.
+    *LAST_INSTALL_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = error;
+    let mut state = INSTALL_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    state.in_progress = false;
+    state.failed_at = if installed { None } else { Some(std::time::Instant::now()) };
     installed
 }
 

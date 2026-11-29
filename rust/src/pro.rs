@@ -56,7 +56,9 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
             ref_name
         );
         let status = std::process::Command::new("bash")
-            .arg("-c")
+            // So a failed curl (offline, missing tag) fails the pipeline;
+            // bash reading an empty script would exit 0.
+            .args(["-o", "pipefail", "-c"])
             .arg(format!("curl -fsSL {} | WICK_VERSION={} bash", script_url, version))
             // In MCP mode stdin/stdout carry JSON-RPC: keep the installer
             // off both. The CLI keeps its normal terminal output.
@@ -216,10 +218,16 @@ mod linux {
         } else {
             "install your distribution's ca-certificates package"
         };
-        let source = if custom { "from SSL_CERT_FILE / SSL_CERT_DIR" } else { "on this system" };
         let detail = if why.is_empty() { String::new() } else { format!(" ({})", why.join("; ")) };
+        if custom {
+            // The loader reads only these when set; installing the system
+            // bundle wouldn't help.
+            bail!(
+                "no CA certificates could be loaded from SSL_CERT_FILE / SSL_CERT_DIR{detail}, so the CEF renderer can't be downloaded over HTTPS. Point them at a valid bundle, or unset them to use the system's."
+            );
+        }
         bail!(
-            "no CA certificates could be loaded {source}{detail}, so the CEF renderer can't be downloaded over HTTPS. Install them with:\n  {cmd}"
+            "no CA certificates could be loaded on this system{detail}, so the CEF renderer can't be downloaded over HTTPS. Install them with:\n  {cmd}"
         )
     }
 
