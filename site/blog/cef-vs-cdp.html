@@ -147,7 +147,7 @@
 
 <p>Wick uses Cronet (Chrome's network stack without rendering) for the common case, and auto-escalates to CEF on JS-heavy or anti-bot-protected sites. Both ship in the free unified binary — install CEF with <code>wick install cef</code>. All MIT-licensed.</p>
 
-<pre><code>brew tap wickproject/wick && brew install wick && wick setup</code></pre>
+<pre><code>brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick && wick setup</code></pre>
 
 <h2>Further reading</h2>
 <ul>

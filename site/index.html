@@ -814,7 +814,7 @@ footer{padding:40px 40px;border-top:1px solid var(--line);}
     <div class="install-row">
       <div class="install-box" onclick="copyInstall(this)">
         <span class="prompt">$</span>
-        <span class="cmd">brew tap wickproject/wick && brew install wick</span>
+        <span class="cmd">brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick</span>
         <span class="copy" id="copy-label">⧉ copy</span>
       </div>
     </div>
@@ -1180,7 +1180,7 @@ footer{padding:40px 40px;border-top:1px solid var(--line);}
       <div class="tab-pane active" id="pane-macos">
         <div class="step"><div class="step-num">01</div><div>
           <h4>Tap and install via Homebrew</h4>
-          <code class="inline">brew tap wickproject/wick && brew install wick</code>
+          <code class="inline">brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick</code>
         </div></div>
         <div class="step"><div class="step-num">02</div><div>
           <h4>Autoconfigure your clients</h4>
@@ -1498,7 +1498,7 @@ window.addEventListener('scroll',()=>{ nav.classList.toggle('scrolled', window.s
    COPY
    ────────────────────────────────────────────────────────── */
 function copyInstall(el){
-  navigator.clipboard.writeText('brew tap wickproject/wick && brew install wick').then(()=>{
+  navigator.clipboard.writeText('brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick').then(()=>{
     const lbl = el.querySelector('#copy-label') || el.querySelector('.copy');
     const original = lbl.textContent;
     lbl.textContent = '✓ copied';

@@ -25,7 +25,7 @@ the No. 1 overall seed faces a tough test...
 
 **macOS (Homebrew):**
 ```bash
-brew tap wickproject/wick && brew install wick
+brew tap wickproject/wick && brew trust --formula wickproject/wick/wick && brew install wick
 wick setup
 ```
 
