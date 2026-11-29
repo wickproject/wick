@@ -244,23 +244,59 @@ pub(crate) fn real_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
-/// Linux: libraries libcef.so needs that the system lacks (`ldd`), or None
-/// when it couldn't be checked.
+/// Linux: what libcef.so needs that the system lacks, from `ldd`.
+#[derive(Default, Debug, PartialEq)]
+pub struct MissingLibs {
+    /// Libraries not found at all (`libnss3.so => not found`).
+    pub libs: Vec<String>,
+    /// Version requirements an installed library doesn't meet (`version
+    /// `GLIBC_2.38' not found`): the system is too old for this renderer.
+    pub versions: Vec<String>,
+}
+
+#[allow(dead_code)]
+impl MissingLibs {
+    pub fn is_empty(&self) -> bool {
+        self.libs.is_empty() && self.versions.is_empty()
+    }
+}
+
+/// Checks libcef.so with `ldd`; None when it couldn't be checked.
 #[cfg(target_os = "linux")]
-pub fn missing_libs() -> Option<Vec<String>> {
+pub fn missing_libs() -> Option<MissingLibs> {
     let dir = find_renderer().ok()?.parent()?.to_path_buf();
     let out = Command::new("ldd").arg(dir.join("libcef.so")).stdin(Stdio::null()).output().ok()?;
     if !out.status.success() {
         return None;
     }
-    let mut missing: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| l.contains("not found"))
-        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
-        .collect();
-    missing.sort();
-    missing.dedup();
-    Some(missing)
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    Some(parse_ldd(&text))
+}
+
+/// Parses `ldd` output: `soname => not found` lines are missing libraries;
+/// `...: version `X' not found` lines are unmet version requirements (their
+/// first word is a file path, not a library to install).
+#[allow(dead_code)]
+fn parse_ldd(text: &str) -> MissingLibs {
+    let mut m = MissingLibs::default();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some((name, rest)) = line.split_once("=>") {
+            if rest.trim() == "not found" {
+                m.libs.push(name.trim().to_string());
+            }
+        } else if let Some(i) = line.find("version `") {
+            if line.contains("not found") {
+                let v = &line[i + "version `".len()..];
+                m.versions.push(v.split('\'').next().unwrap_or(v).to_string());
+            }
+        }
+    }
+    m.libs.sort();
+    m.libs.dedup();
+    m.versions.sort();
+    m.versions.dedup();
+    m
 }
 
 /// Cached: a pass sticks; a failure is rechecked after a minute, so a
@@ -290,14 +326,11 @@ pub fn renderer_dir() -> Option<PathBuf> {
     find_renderer().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()))
 }
 
-/// True when an X server owns display :99 (the lock file's pid is alive).
-/// A lock left behind by a crashed Xvfb doesn't count.
+/// True when an X server is accepting connections on display :99. A lock
+/// file or pid left behind by a dead Xvfb doesn't count.
 #[cfg(target_os = "linux")]
 fn xvfb_running() -> bool {
-    std::fs::read_to_string("/tmp/.X99-lock")
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists())
+    std::os::unix::net::UnixStream::connect("/tmp/.X11-unix/X99").is_ok()
 }
 
 fn find_renderer() -> Result<PathBuf> {
@@ -369,4 +402,25 @@ fn wireguard_active() -> bool {
     { std::path::Path::new("/sys/class/net/wg-wick").exists() }
     #[cfg(not(target_os = "linux"))]
     { false }
+}
+
+#[cfg(test)]
+mod ldd_tests {
+    use super::parse_ldd;
+
+    #[test]
+    fn separates_missing_libraries_from_version_errors() {
+        let out = "\
+\tlinux-vdso.so.1 (0x00007ffd)
+\tlibnss3.so => not found
+\tlibglib-2.0.so.0 => /lib/x86_64-linux-gnu/libglib-2.0.so.0 (0x00007f)
+\tlibasound.so.2 => not found
+\tlibnss3.so => not found
+/home/u/.wick/cef/libcef.so: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by /home/u/.wick/cef/libcef.so)
+";
+        let m = parse_ldd(out);
+        assert_eq!(m.libs, vec!["libasound.so.2", "libnss3.so"]);
+        assert_eq!(m.versions, vec!["GLIBC_2.38"]);
+        assert!(parse_ldd("\tlibc.so.6 => /lib/libc.so.6 (0x1)\n").is_empty());
+    }
 }

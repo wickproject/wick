@@ -326,13 +326,24 @@ mod linux {
     /// Fails, after saying what to install, when libcef.so's system
     /// libraries aren't all present.
     pub fn check_libs() -> Result<()> {
-        let Some(missing) = crate::cef::missing_libs() else {
+        let Some(found) = crate::cef::missing_libs() else {
             say!("Couldn't check CEF's system libraries (is ldd installed?).");
             return Ok(());
         };
-        if missing.is_empty() {
+        if found.is_empty() {
             return Ok(());
         }
+        if !found.versions.is_empty() {
+            say!(
+                "This CEF renderer needs newer system libraries than this system has ({}). \
+                 Upgrade the OS, or build the renderer here with rust/cef/build-linux.sh.",
+                found.versions.join(", ")
+            );
+            if found.libs.is_empty() {
+                bail!("the CEF renderer can't start on this system's library versions");
+            }
+        }
+        let missing = found.libs;
         say!("CEF needs these system libraries, which are missing: {}", missing.join(" "));
         let apt = has("apt-get");
         let dnf = !apt && has("dnf");
