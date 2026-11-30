@@ -44,7 +44,7 @@ Wick adapts per-host. The `strategy` field in telemetry / output is one of:
 - `cronet` — Chrome TLS fingerprint over HTTP/1, HTTP/2, or QUIC. Fastest path. Wins on most sites.
 - `cef` — embedded Chromium (full JS, no CDP). Auto-installed via `wick install cef`. Wins on JS-heavy sites and the strictest anti-bot.
 - `cef-after-cronet` — Cronet was tried first, hit a 403/503, escalated to CEF. Common on sites with a Cloudflare challenge.
-- `captcha-auto` — Cronet hit a CAPTCHA, solved automatically via the user's CapSolver API key (`CAPSOLVER_API_KEY` env var).
+- `captcha-auto` — Cronet hit a DataDome CAPTCHA, solved automatically via the user's CapSolver API key (`CAPSOLVER_API_KEY` env var); the cookie it returns is sent on the retry. Turnstile, reCAPTCHA and hCaptcha aren't sent to CapSolver (their tokens can't be applied on a plain retry).
 - `captcha-interactive` — Cronet hit a CAPTCHA, solved by the user via the wick-captcha popup.
 - `cronet-blocked` / `cef_timeout` / `cronet-transport-error` — terminal failures, recorded so future fetches pick a different path.
 - `cronet-js-shell` — Cronet got a JavaScript-only shell or a bot challenge served as a success (e.g. AWS WAF's HTTP 202), and no CEF render replaced it. Counted as a failure.
@@ -136,7 +136,7 @@ If the user is privacy-sensitive and has not already opted out, mention these fl
 |---|---|---|
 | `mcp__wick__wick_fetch` not visible | Wick not installed, or MCP client not restarted | `brew install wick && wick setup`, then restart Claude Code / Cursor |
 | Returns "blocked" or 403 on a site | Cronet alone failed; CEF not installed | `wick install cef`, then retry — Wick will escalate automatically |
-| Returns CAPTCHA challenge HTML | Site requires interactive solve | Run `wick-captcha install` (opens a small native popup) or set `CAPSOLVER_API_KEY` for auto-solve |
+| Returns CAPTCHA challenge HTML | Site requires interactive solve | Run `wick-captcha install` (opens a small native popup) or, for DataDome, set `CAPSOLVER_API_KEY` for auto-solve |
 | Returns empty content on a JS-heavy site | Cronet got the pre-render shell only | Set the host's strategy to CEF: just retry once with CEF installed — `site_cache` will learn |
 | Connection refused on `:8080` | Wick HTTP API not running | `wick serve --api` (only needed for non-MCP HTTP usage) |
 

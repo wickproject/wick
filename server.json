@@ -7,12 +7,12 @@
     "url": "https://github.com/wickproject/wick",
     "source": "github"
   },
-  "version": "0.13.8",
+  "version": "0.13.9",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "wick-mcp",
-      "version": "0.13.8",
+      "version": "0.13.9",
       "transport": {
         "type": "stdio"
       }

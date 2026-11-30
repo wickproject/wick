@@ -238,12 +238,15 @@ pub async fn fetch(
 
     // CAPTCHA detection → auto-solve (BYO CapSolver key) or user-in-the-loop.
     if (status == 403 || status == 503) && is_challenge(&body) {
-        // 1. Auto-solve: if CAPSOLVER_API_KEY is set and the CAPTCHA type is supported.
+        // 1. Auto-solve: if CAPSOLVER_API_KEY is set and the CAPTCHA's
+        //    solution is a cookie the retry can send (DataDome).
         if let Some(cap_key) = crate::captcha_auto::load_capsolver_key() {
-            if let Some(detected) = crate::captcha_auto::detect_captcha(&body) {
+            if let Some(detected) = crate::captcha_auto::detect_captcha(&body)
+                .filter(crate::captcha_auto::auto_solvable)
+            {
                 tracing::info!("CAPTCHA detected on {}. Trying auto-solve via CapSolver...", host);
                 match crate::captcha_auto::solve(&cap_key, url, &detected).await {
-                    Ok(_token) => {
+                    Ok(()) => {
                         let retry = match client.get(url).await {
                             Ok(r) => r,
                             Err(e) => {

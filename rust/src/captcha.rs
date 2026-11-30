@@ -13,6 +13,7 @@ static COOKIE_JAR: std::sync::LazyLock<Mutex<HashMap<String, Vec<Cookie>>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
 pub struct Cookie {
     pub name: String,
     pub value: String,
@@ -20,16 +21,35 @@ pub struct Cookie {
     pub path: String,
 }
 
-/// Get stored cookies for a domain (from previous CAPTCHA solves).
+/// Get stored cookies for a host (from previous CAPTCHA solves): those set
+/// for the host itself or for a domain it is under, as a browser would send
+/// them.
 pub fn get_cookies(host: &str) -> Vec<Cookie> {
-    let jar = COOKIE_JAR.lock().unwrap();
-    // Check both exact match and parent domain
-    for (domain, cookies) in jar.iter() {
-        if host == domain || host.ends_with(domain) || domain.ends_with(host) {
-            return cookies.clone();
-        }
+    let host = host.to_ascii_lowercase();
+    let jar = COOKIE_JAR.lock().unwrap_or_else(|p| p.into_inner());
+    jar.iter()
+        .filter(|(domain, _)| host == **domain || host.ends_with(&format!(".{domain}")))
+        .flat_map(|(_, cookies)| cookies.iter().cloned())
+        .collect()
+}
+
+/// Keep a cookie a CAPTCHA solve earned, for `domain` and the hosts under
+/// it. Names and values are limited to cookie-safe characters, so a solver
+/// response can't inject other headers.
+pub fn store_cookie(domain: &str, name: &str, value: &str) {
+    let safe = |s: &str, extra: &[u8]| {
+        !s.is_empty()
+            && s.len() <= 4096
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
+    };
+    let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+    if !safe(&domain, b".-") || !safe(name, b"_-.") || !safe(value, b"_-.~+/=:%!*") {
+        return;
     }
-    Vec::new()
+    let mut jar = COOKIE_JAR.lock().unwrap_or_else(|p| p.into_inner());
+    let cookies = jar.entry(domain.clone()).or_default();
+    cookies.retain(|c| c.name != name);
+    cookies.push(Cookie { name: name.to_string(), value: value.to_string(), domain, path: "/".into() });
 }
 
 /// Format stored cookies as a Cookie header value.
@@ -38,13 +58,14 @@ pub fn cookie_header(host: &str) -> Option<String> {
     if cookies.is_empty() {
         return None;
     }
-    Some(
-        cookies
-            .iter()
-            .map(|c| format!("{}={}", c.name, c.value))
-            .collect::<Vec<_>>()
-            .join("; "),
-    )
+    // Solver output is external: skip anything that could break the header.
+    let ok = |s: &str| !s.is_empty() && !s.bytes().any(|b| b.is_ascii_control() || b == b';' || b == b' ');
+    let pairs: Vec<String> = cookies
+        .iter()
+        .filter(|c| ok(&c.name) && ok(&c.value) && !c.name.contains('='))
+        .map(|c| format!("{}={}", c.name, c.value))
+        .collect();
+    (!pairs.is_empty()).then(|| pairs.join("; "))
 }
 
 /// Launch the CAPTCHA solver UI and wait for the user to solve it.
@@ -81,8 +102,8 @@ pub async fn solve(url: &str) -> Result<Vec<Cookie>> {
         let domain = first.domain.trim_start_matches('.').to_string();
         COOKIE_JAR
             .lock()
-            .unwrap()
-            .insert(domain, cookies.clone());
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(domain.to_ascii_lowercase(), cookies.clone());
     }
 
     Ok(cookies)
@@ -109,4 +130,33 @@ fn find_solver() -> Result<PathBuf> {
     }
 
     bail!("wick-captcha not found. Place it next to the wick binary.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jar_matches_the_domain_and_hosts_under_it_only() {
+        store_cookie("jar-test.example", "cf_clearance", "abc");
+        assert_eq!(cookie_header("jar-test.example").as_deref(), Some("cf_clearance=abc"));
+        assert_eq!(cookie_header("www.jar-test.example").as_deref(), Some("cf_clearance=abc"));
+        assert_eq!(cookie_header("evil-jar-test.example"), None);
+        assert_eq!(cookie_header("example"), None);
+    }
+
+    #[test]
+    fn unsafe_values_are_neither_stored_nor_sent() {
+        store_cookie("bad-test.example", "x", "a\r\nX-Evil: 1");
+        store_cookie("bad-test.example", "y;z", "v");
+        assert_eq!(cookie_header("bad-test.example"), None);
+        COOKIE_JAR.lock().unwrap().insert(
+            "solver-test.example".into(),
+            vec![
+                Cookie { name: "ok".into(), value: "1".into(), domain: "solver-test.example".into(), path: "/".into() },
+                Cookie { name: "bad".into(), value: "a\nb".into(), domain: "solver-test.example".into(), path: "/".into() },
+            ],
+        );
+        assert_eq!(cookie_header("solver-test.example").as_deref(), Some("ok=1"));
+    }
 }
