@@ -77,11 +77,13 @@ fn with_safety_net(
 ) -> Result<String> {
     let Some(m) = main else { return convert(html) };
     let out = convert(m)?;
-    if out.trim().len() >= 1500 {
+    let chars = |s: &str| s.trim().chars().count();
+    let out_chars = chars(&out);
+    if out_chars >= 1500 {
         return Ok(out);
     }
     let full = convert(html)?;
-    Ok(if out.len() * 6 < full.len() {
+    Ok(if out_chars * 6 < chars(&full) {
         full
     } else {
         out
@@ -356,6 +358,17 @@ mod tests {
             let out = with_safety_net(Some(fragment), &page, convert).unwrap();
             assert!(out.contains("outsideword"), "{out}");
         }
+    }
+
+    #[test]
+    fn the_safety_net_counts_characters_not_bytes() {
+        // 600 characters is 1,800 bytes of Japanese: still a tiny cut of a
+        // 10,000-character page.
+        let fragment = format!("<p>{}</p>", "記".repeat(600));
+        let page = format!("{fragment}<p>{}</p><p>outsideword</p>", "外".repeat(9400));
+        let text = |h: &str| Ok(strip_tags(h));
+        let out = with_safety_net(Some(&fragment), &page, text).unwrap();
+        assert!(out.contains("outsideword"));
     }
 
     #[test]
