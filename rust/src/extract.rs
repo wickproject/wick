@@ -329,11 +329,23 @@ mod tests {
     }
 
     #[test]
-    fn text_format_gets_the_safety_net_too() {
-        let url = url::Url::parse("https://example.com/post").unwrap();
-        let html = "<html><head><title>T</title></head><body><p>short</p></body></html>";
-        let t = extract(html, &url, Format::Text, true).unwrap().content;
-        assert!(t.contains("short"));
+    fn a_tiny_cut_of_a_big_page_falls_back_to_the_whole_page() {
+        let page = format!("<p>keepword</p>{}", prose(20, "outsideword"));
+        let fragment = "<p>keepword</p>";
+        let text = |h: &str| Ok(strip_tags(h));
+        for convert in [&text as &dyn Fn(&str) -> Result<String>, &to_markdown] {
+            let out = with_safety_net(Some(fragment), &page, convert).unwrap();
+            assert!(out.contains("outsideword"), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_small_page_keeps_its_cut() {
+        // Under 1,500 characters but not under 1/6 of the page: a real cut.
+        let page = format!("{}<p>chromeword</p>", prose(2, "keepword"));
+        let fragment = prose(2, "keepword");
+        let out = with_safety_net(Some(&fragment), &page, to_markdown).unwrap();
+        assert!(!out.contains("chromeword"), "{out}");
     }
 
     #[test]
