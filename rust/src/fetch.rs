@@ -1042,7 +1042,10 @@ pub async fn fetch_html(
         }
     };
     let timing_ms = start.elapsed().as_millis() as u64;
-    let blocked = is_block_status(resp.status);
+    // A confirmed AWS WAF challenge (202, or the 405 CAPTCHA) also gets a
+    // render: a host on the token path lands here once its token expires.
+    let blocked = is_block_status(resp.status)
+        || crate::waf_token::is_challenge(resp.status, resp.body.as_bytes());
 
     // Cronet got blocked but CEF is available — escalate, mirroring fetch().
     // Without this, crawl/map silently fail on JS-heavy or stealth-required

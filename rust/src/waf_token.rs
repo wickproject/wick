@@ -106,7 +106,10 @@ fn parse_trailer(html: &mut String, requested_host: &str) -> Option<(String, Str
     let end = rest.find("-->")?;
     // Only a trailer at the very end is the renderer's; one earlier in the
     // page is the site's own text.
-    if !rest[end + 3..].trim().is_empty() {
+    // The same four whitespace characters the renderers' own check skips:
+    // a wider trim (Unicode spaces) would accept a trailer they let pass
+    // because it wasn't at the end.
+    if !rest[end + 3..].trim_matches(&[' ', '\n', '\r', '\t'][..]).is_empty() {
         return None;
     }
     let body = rest[..end].to_string();
@@ -301,6 +304,14 @@ mod tests {
         assert_eq!(html, "<p>x</p>");
         let mut html = format!("<p>x</p>{TRAILER_START}ab12@imdb.com-->");
         assert_eq!(parse_trailer(&mut html, "www.imdb.com"), Some(("imdb.com".into(), "ab12".into())));
+    }
+
+    #[test]
+    fn unicode_whitespace_after_the_trailer_is_not_the_end() {
+        let mut html = format!("<p>x</p>{TRAILER_START}ab12@www.imdb.com-->\u{00A0}");
+        let before = html.clone();
+        assert_eq!(parse_trailer(&mut html, "www.imdb.com"), None);
+        assert_eq!(html, before);
     }
 
     #[test]
