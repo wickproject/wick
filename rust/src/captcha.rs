@@ -38,6 +38,11 @@ pub fn store_cookie(host: &str, path: &str, name: &str, value: &str) {
     // ASCII except space, `"`, `,`, `;` and `\`).
     let token = |b: u8| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b);
     let octet = |b: u8| b.is_ascii_graphic() && !b"\",;\\".contains(&b);
+    // aws-waf-token lives in waf_token's store; sending it from here too
+    // would put a stale copy next to the fresh one.
+    if name == "aws-waf-token" {
+        return;
+    }
     let domain = host.trim_start_matches('.').to_ascii_lowercase();
     let host_ok = !domain.is_empty() && domain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
     if !host_ok
@@ -129,7 +134,13 @@ pub async fn solve(url: &str) -> Result<Vec<Cookie>> {
         for c in &cookies {
             let d = c.domain.trim_start_matches('.').to_ascii_lowercase();
             if host == d || host.ends_with(&format!(".{d}")) {
-                store_cookie(&host, &c.path, &c.name, &c.value);
+                if c.name == "aws-waf-token" {
+                    // One source for this cookie: the AWS WAF token store,
+                    // which also drops it when the site challenges again.
+                    crate::waf_token::store_solved(&host, &c.value);
+                } else {
+                    store_cookie(&host, &c.path, &c.name, &c.value);
+                }
             }
         }
     }
@@ -183,6 +194,12 @@ mod tests {
         assert_eq!(cookie_header("path-test.example", "/shopping").as_deref(), Some("dd=x"));
         store_cookie("path-test.example", "/shop", "sid", "s2");
         assert_eq!(cookie_header("path-test.example", "/shop").as_deref(), Some("sid=s2; dd=x"));
+    }
+
+    #[test]
+    fn the_jar_never_holds_aws_waf_token() {
+        store_cookie("waf-jar.example", "/", "aws-waf-token", "abc:def");
+        assert!(!has_cookies("waf-jar.example"));
     }
 
     #[test]

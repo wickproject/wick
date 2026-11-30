@@ -199,6 +199,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Before the release is created or made public: a Dockerfile that
+      # names another version would build images with the wrong binary.
+      # (publish repeats the full check before npm.)
+      - name: Check the Dockerfile version matches the tag
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          V="${TAG_NAME#v}"
+          grep -q "^ARG WICK_VERSION=$V$" Dockerfile || { echo "Dockerfile WICK_VERSION is not $V"; exit 1; }
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
 
