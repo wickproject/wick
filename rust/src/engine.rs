@@ -48,14 +48,17 @@ impl Client {
     pub async fn get(&self, url: &str) -> Result<HttpResponse> {
         #[cfg(feature = "cronet")]
         {
-            let headers = chrome_header_pairs();
-            let resp = self.engine.get(url, &headers).await?;
-            Ok(HttpResponse {
+            let (resp, sent) = self.cronet_get(url).await?;
+            let resp = HttpResponse {
                 status: resp.status_code,
                 body: resp.text(),
                 content_type: resp.content_type,
-            })
+            };
+            drop_if_challenged(sent, resp.status, resp.body.as_bytes());
+            Ok(resp)
         }
+        // Without Cronet (reqwest follows redirects itself), AWS WAF tokens
+        // aren't sent: picking one per redirect hop needs `cronet_get`.
         #[cfg(not(feature = "cronet"))]
         {
             let resp = self.inner.get(url).send().await?;
@@ -70,14 +73,50 @@ impl Client {
         }
     }
 
+    /// A Cronet GET that sends each origin's AWS WAF token only to that
+    /// origin. Redirects within an origin are followed by Cronet; one to
+    /// another scheme or host stops, and is re-requested here with the new
+    /// origin's token, if it has one. Returns the response and the
+    /// (host, token) the final request carried.
+    #[cfg(feature = "cronet")]
+    async fn cronet_get(&self, url: &str) -> Result<(cronet::Response, Option<(String, String)>)> {
+        let mut url = url.to_string();
+        let mut redirected = false;
+        // Chrome allows 20 redirects. This counts only the cross-origin
+        // ones wick follows; Cronet follows same-origin ones itself.
+        for _ in 0..=20 {
+            let host = url_host(&url);
+            let sent = https_token(&url);
+            let mut headers: Vec<(&str, &str)> = chrome_header_pairs();
+            let cookie = sent.as_ref().map(|(_, t)| format!("aws-waf-token={t}"));
+            if let Some(c) = cookie.as_deref() {
+                headers.push(("Cookie", c));
+            }
+            let mut resp = self.engine.get_pinned(&url, &headers, host.as_deref()).await?;
+            match resp.stopped_redirect.take() {
+                Some(loc) => {
+                    redirected = true;
+                    url = loc;
+                }
+                None => {
+                    if redirected && resp.final_url.is_none() {
+                        resp.final_url = Some(url);
+                    }
+                    return Ok((resp, sent));
+                }
+            }
+        }
+        anyhow::bail!("too many redirects [ERR_TOO_MANY_REDIRECTS]")
+    }
+
     /// Same as `get`, but returns the raw response bytes without any
     /// UTF-8 decoding or extraction. Used by the `--format raw` path
     /// for binary content (PDFs, archives, images, etc.).
     pub async fn get_bytes(&self, url: &str) -> Result<RawResponse> {
         #[cfg(feature = "cronet")]
         {
-            let headers = chrome_header_pairs();
-            let resp = self.engine.get(url, &headers).await?;
+            let (resp, sent) = self.cronet_get(url).await?;
+            drop_if_challenged(sent, resp.status_code, &resp.body);
             let final_url = resp.final_url.filter(|f| {
                 match (url::Url::parse(url), url::Url::parse(f)) {
                     (Ok(a), Ok(b)) => a != b,
@@ -117,6 +156,41 @@ pub struct RawResponse {
     /// the URL requested (no redirect, or a chain that returned to it). Both
     /// backends compare parsed URLs.
     pub final_url: Option<String>,
+}
+
+/// The (host, AWS WAF token) to send with a request for `url`: only over
+/// https, as a browser would send the Secure cookie.
+#[cfg(feature = "cronet")]
+fn https_token(url: &str) -> Option<(String, String)> {
+    let u = url::Url::parse(url).ok()?;
+    if u.scheme() != "https" {
+        return None;
+    }
+    let host = u.host_str()?.to_string();
+    let token = crate::waf_token::token_for(&host)?;
+    Some((host, token))
+}
+
+/// The site challenged a request that carried its token: the token
+/// expired. Drop it (off the async worker: it takes a file lock) so the
+/// caller's escalation to CEF earns a new one.
+#[cfg(feature = "cronet")]
+fn drop_if_challenged(sent: Option<(String, String)>, status: u16, body: &[u8]) {
+    let Some((host, token)) = sent else { return };
+    if crate::waf_token::is_challenge(status, body) {
+        let forget = move || crate::waf_token::forget(&host, &token);
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) => {
+                h.spawn_blocking(forget);
+            }
+            Err(_) => forget(),
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "cronet"), allow(dead_code))]
+fn url_host(url: &str) -> Option<String> {
+    url::Url::parse(url).ok()?.host_str().map(str::to_string)
 }
 
 fn storage_path() -> Result<PathBuf> {

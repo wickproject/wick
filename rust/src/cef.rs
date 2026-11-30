@@ -97,7 +97,11 @@ fn render_blocking(url: &str, opts: &RenderOptions) -> Result<String> {
     let mut html_buf = vec![0u8; byte_count];
     proc.stdout.read_exact(&mut html_buf)?;
 
-    Ok(String::from_utf8_lossy(&html_buf).into_owned())
+    let mut html = String::from_utf8_lossy(&html_buf).into_owned();
+    if let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)) {
+        crate::waf_token::take_from_render(&mut html, &host);
+    }
+    Ok(html)
 }
 
 fn ensure_daemon(use_residential: bool) -> Result<()> {
@@ -331,6 +335,35 @@ pub fn renderer_dir() -> Option<PathBuf> {
 #[cfg(target_os = "linux")]
 fn xvfb_running() -> bool {
     std::os::unix::net::UnixStream::connect("/tmp/.X11-unix/X99").is_ok()
+}
+
+/// The protocol marker the current renderer source carries (renderer.m,
+/// renderer_linux.c). A renderer without it predates AWS WAF token reuse.
+const RENDERER_PROTOCOL: &[u8] = b"WICK_RENDERER_PROTOCOL=v4-waf-token";
+
+/// True when the renderer in use is one `wick install cef` manages (under
+/// ~/.wick/cef) and is older than this wick's renderer protocol, so that
+/// command updates it. A renderer next to the binary or in /opt/wick is
+/// left to whoever put it there.
+pub(crate) fn renderer_outdated() -> bool {
+    matches!(stale_renderer(), Some((_, true)))
+}
+
+/// The renderer in use, if it predates this wick's renderer protocol, and
+/// whether `wick install cef` manages (and so can update) it.
+pub(crate) fn stale_renderer() -> Option<(PathBuf, bool)> {
+    let path = find_renderer().ok()?;
+    let bin = std::fs::read(&path).ok()?;
+    if bin.windows(RENDERER_PROTOCOL.len()).any(|w| w == RENDERER_PROTOCOL) {
+        return None;
+    }
+    let mut managed = real_home().is_some_and(|h| path.starts_with(h.join(".wick").join("cef")));
+    // On Linux the installer updates only a bundle it put there, marked by
+    // WICK_VERSION; it leaves a hand-built renderer in ~/.wick/cef alone.
+    if cfg!(target_os = "linux") {
+        managed = managed && path.parent().is_some_and(|d| d.join("WICK_VERSION").exists());
+    }
+    Some((path, managed))
 }
 
 fn find_renderer() -> Result<PathBuf> {

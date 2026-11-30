@@ -16,8 +16,29 @@
 //   v3-cf-aware  : poller refuses to dump while a Cloudflare challenge
 //                  interstitial is on screen, so chroniclingamerica.loc.gov
 //                  and similar JS-challenge pages capture real content.
+//   v4-waf-token : the dump ends with AWS WAF's token, if the page holds one,
+//                  and the page's host, as <!--wick-aws-waf-token:TOKEN@HOST-->
+//                  for wick to reuse.
+//                  macOS: --use-mock-keychain (no keychain password prompt).
 __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
-    "WICK_RENDERER_PROTOCOL=v3-cf-aware";
+    "WICK_RENDERER_PROTOCOL=v4-waf-token";
+// The rendered DOM, plus AWS WAF's challenge token when the page holds one,
+// as a trailing comment that wick strips (see rust/src/waf_token.rs). Wick
+// sends the token on later network-stack requests to the same site, so only
+// the first fetch has to render. aws-waf-token is set by the challenge's
+// own script, so it is visible to document.cookie.
+//
+// The trailer names the page's own host (after any redirects), which is
+// whose cookie document.cookie returned. Reading document.cookie throws in
+// a sandboxed document, which must not stop the dump.
+#define DUMP_EXPR "document.documentElement.outerHTML+(function(){" \
+    "try{var c=document.cookie.split('; ');" \
+    "for(var i=0;i<c.length;i++){" \
+    "if(c[i].indexOf('aws-waf-token=')===0)" \
+    "return '<!--wick-aws-waf-token:'+c[i].slice(14)+'@'+location.hostname+'-->';}" \
+    "}catch(e){}" \
+    "return '';})()"
+
 //
 // Features:
 //   - Stealth patches injected at on_load_start + on_load_end fixup
@@ -103,6 +124,64 @@ static void init_base(cef_base_ref_counted_t* base, size_t size) {
 
 // ── Display handler — captures console.log for DOM dump ───────
 
+// The DOM dump arrives as page-visible console output, so a page can forge
+// the AWS WAF token trailer (see DUMP_EXPR). Only a trailer at the very end
+// of the dump counts (wick parses nothing else), and it is kept only when
+// the host it names is the main frame's actual host, read through CEF
+// rather than from the page. A rejected trailer is cut off and the new end
+// checked the same way, so cutting can't expose a forged one behind it.
+// Returns the length to keep.
+static int wick_frame_host_is(cef_browser_t* browser, const char* host, size_t hl) {
+    int ok = 0;
+    cef_frame_t* frame = browser ? browser->get_main_frame(browser) : NULL;
+    if (!frame) return 0;
+    cef_string_userfree_t u = frame->get_url(frame);
+    if (u) {
+        cef_string_utf8_t url = {};
+        cef_string_utf16_to_utf8(u->str, u->length, &url);
+        const char* p = url.str ? strstr(url.str, "://") : NULL;
+        if (p) {
+            p += 3;
+            size_t n = strcspn(p, "/:?#@");
+            ok = hl > 0 && n == hl && strncasecmp(p, host, hl) == 0;
+        }
+        cef_string_utf8_clear(&url);
+        cef_string_userfree_free(u);
+    }
+    frame->base.release(&frame->base);
+    return ok;
+}
+
+static size_t wick_trusted_dump_len(cef_browser_t* browser, const char* html, size_t len) {
+    static const char tag[] = "<!--wick-aws-waf-token:";
+    size_t tl = sizeof(tag) - 1;
+    for (;;) {
+        size_t end = len;
+        while (end > 0 && (html[end - 1] == ' ' || html[end - 1] == '\n' ||
+                           html[end - 1] == '\r' || html[end - 1] == '\t')) {
+            end--;
+        }
+        if (end < tl + 3 || memcmp(html + end - 3, "-->", 3) != 0) return len;
+        size_t start = (size_t)-1;
+        for (size_t i = end - 3 - tl + 1; i-- > 0;) {
+            if (memcmp(html + i, tag, tl) == 0) { start = i; break; }
+        }
+        if (start == (size_t)-1) return len;
+        const char* body = html + start + tl;
+        size_t bl = end - 3 - (start + tl);
+        // The trailer is this tag's comment only if it closes at the end.
+        for (size_t i = 0; i + 3 <= bl; i++) {
+            if (memcmp(body + i, "-->", 3) == 0) return len;
+        }
+        const char* at = NULL;
+        for (size_t i = bl; i-- > 0;) {
+            if (body[i] == '@') { at = body + i; break; }
+        }
+        if (at && wick_frame_host_is(browser, at + 1, (size_t)(body + bl - at - 1))) return len;
+        len = start;
+    }
+}
+
 static int CEF_CALLBACK on_console_message(
     cef_display_handler_t* self, cef_browser_t* browser,
     cef_log_severity_t level, const cef_string_t* message,
@@ -130,6 +209,7 @@ static int CEF_CALLBACK on_console_message(
         strncmp(utf8.str, g_marker, strlen(g_marker)) == 0) {
         const char* html = utf8.str + strlen(g_marker);
         size_t html_len = utf8.length - strlen(g_marker);
+        html_len = wick_trusted_dump_len(browser, html, html_len);
         free(g_html);
         g_html = malloc(html_len);
         if (g_html) {
@@ -363,9 +443,9 @@ static void render_url_smart(const char* url) {
             if (g_browser && !g_source_done) {
                 cef_frame_t* f = g_browser->get_main_frame(g_browser);
                 if (f) {
-                    char js[256];
+                    char js[1024];
                     snprintf(js, sizeof(js),
-                        "console.log('%s'+document.documentElement.outerHTML);",
+                        "console.log('%s'+" DUMP_EXPR ");",
                         g_marker);
                     cef_string_t cef_js = {};
                     cef_string_utf8_to_utf16(js, strlen(js), &cef_js);
@@ -399,7 +479,7 @@ static void render_url_smart(const char* url) {
             if (!poll_injected && g_browser) {
                 cef_frame_t* f = g_browser->get_main_frame(g_browser);
                 if (f) {
-                    char js[2400];
+                    char js[2900];
                     snprintf(js, sizeof(js),
                         "(function(){"
                         "var sel=%s%s%s;"
@@ -420,7 +500,7 @@ static void render_url_smart(const char* url) {
                         "  var cap=isCF?30000:(sel?20000:8000);"
                         "  if(stableHit||t>=cap){"
                         "    clearInterval(iv);"
-                        "    console.log('%s'+document.documentElement.outerHTML);"
+                        "    console.log('%s'+" DUMP_EXPR ");"
                         "  }"
                         "},300);"
                         "})();",
@@ -490,9 +570,9 @@ static void render_url_smart(const char* url) {
                 if (g_browser) {
                     cef_frame_t* f = g_browser->get_main_frame(g_browser);
                     if (f) {
-                        char js[256];
+                        char js[1024];
                         snprintf(js, sizeof(js),
-                            "console.log('%s'+document.documentElement.outerHTML);",
+                            "console.log('%s'+" DUMP_EXPR ");",
                             g_marker);
                         cef_string_t cef_js = {};
                         cef_string_utf8_to_utf16(js, strlen(js), &cef_js);
@@ -524,11 +604,18 @@ int main(int argc, char* argv[]) {
 
     // macOS: no --disable-gpu (Metal provides WebGL), no --single-process
     // (use helper for stealth injection at V8 context creation)
-    int new_argc = argc + 2;
+    // --use-mock-keychain: Chromium encrypts its cookie store with a key it
+    // keeps in the login keychain, and macOS asks for the user's password
+    // whenever a differently signed renderer (every renderer update) reads
+    // it. Nobody sees that dialog when Wick runs as an MCP server, so the
+    // render hangs. A mock keychain keeps the key out of the keychain; the
+    // cookie store under ~/.wick/cef-cache is the user's own either way.
+    int new_argc = argc + 3;
     char** new_argv = malloc(sizeof(char*) * (new_argc + 1));
     for (int i = 0; i < argc; i++) new_argv[i] = argv[i];
     new_argv[argc] = "--no-sandbox";
     new_argv[argc + 1] = "--disable-gpu-compositing";
+    new_argv[argc + 2] = "--use-mock-keychain";
     new_argv[new_argc] = NULL;
 
     cef_api_hash(CEF_API_VERSION, 0);
@@ -667,7 +754,7 @@ int main(int argc, char* argv[]) {
                         // One-shot mode poller. Mirrors the daemon
                         // poller's Cloudflare-aware logic — see daemon
                         // injection above for rationale.
-                        char js[1400];
+                        char js[1900];
                         snprintf(js, sizeof(js),
                             "(function(){"
                             "var last=0,stable=0,t=0;"
@@ -686,7 +773,7 @@ int main(int argc, char* argv[]) {
                             "  var cap=isCF?30000:8000;"
                             "  if(stableHit||t>=cap){"
                             "    clearInterval(iv);"
-                            "    console.log('%s'+document.documentElement.outerHTML);"
+                            "    console.log('%s'+" DUMP_EXPR ");"
                             "  }"
                             "},300);"
                             "})();", g_marker);
@@ -702,9 +789,9 @@ int main(int argc, char* argv[]) {
                     if (g_browser) {
                         cef_frame_t* f = g_browser->get_main_frame(g_browser);
                         if (f) {
-                            char js[256];
+                            char js[1024];
                             snprintf(js, sizeof(js),
-                                "console.log('%s'+document.documentElement.outerHTML);",
+                                "console.log('%s'+" DUMP_EXPR ");",
                                 g_marker);
                             cef_string_t cef_js = {};
                             cef_string_utf8_to_utf16(js, strlen(js), &cef_js);

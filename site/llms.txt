@@ -12,7 +12,7 @@ Use Wick when an agent's built-in fetch tool fails on a page: HTTP 403, a Cloudf
 - `wick setup` registers Wick with Claude Code through `claude mcp add`. If the `claude` CLI isn't installed or `claude mcp add` fails, it writes `~/.claude.json` and, if Cursor is installed, `~/.cursor/mcp.json`.
 - Other MCP clients: run `wick serve --mcp` over stdio. Use the absolute path from `which wick` as the command, because GUI-launched clients often lack Homebrew or Node on their PATH. For an npm install, the command is the absolute path to `node` with the absolute path of the `wick` launcher as the first argument.
 - MCP registry name: `io.github.wickproject/wick`
-- Chromium (CEF) renderer, optional: `wick install cef` (macOS arm64 and Linux x64, no root needed). On Linux it installs into `~/.wick/cef` and then lists any system libraries CEF needs, with the `apt-get` or `dnf` command that installs them. Without it, blocked or JavaScript-only pages return a hint to install it. `WICK_AUTO_INSTALL_CEF=1` lets `wick_fetch` install it on demand.
+- Chromium (CEF) renderer, optional: `wick install cef` (macOS arm64 and Linux x64, no root needed). On Linux it installs into `~/.wick/cef` and then lists any system libraries CEF needs, with the `apt-get` or `dnf` command that installs them. Without it, blocked or JavaScript-only pages return a hint to install it. `WICK_AUTO_INSTALL_CEF=1` lets `wick_fetch` install it on demand. After the renderer passes an AWS WAF challenge, Wick reuses the site's token on later network-stack requests (stored in `~/.wick/aws-waf-tokens.json`, cleared by `wick_session`), which can return less of a JavaScript-built page; `render=cef` gets all of it.
 
 ## Tools
 

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <libgen.h>
 #include <unistd.h>
 #include <limits.h>
@@ -32,7 +33,24 @@
 // Linux mirrors the macOS marker so the installer grep-check works
 // identically across both platforms.
 __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
-    "WICK_RENDERER_PROTOCOL=v3-cf-aware";
+    "WICK_RENDERER_PROTOCOL=v4-waf-token";
+// The rendered DOM, plus AWS WAF's challenge token when the page holds one,
+// as a trailing comment that wick strips (see rust/src/waf_token.rs). Wick
+// sends the token on later network-stack requests to the same site, so only
+// the first fetch has to render. aws-waf-token is set by the challenge's
+// own script, so it is visible to document.cookie.
+//
+// The trailer names the page's own host (after any redirects), which is
+// whose cookie document.cookie returned. Reading document.cookie throws in
+// a sandboxed document, which must not stop the dump.
+#define DUMP_EXPR "document.documentElement.outerHTML+(function(){" \
+    "try{var c=document.cookie.split('; ');" \
+    "for(var i=0;i<c.length;i++){" \
+    "if(c[i].indexOf('aws-waf-token=')===0)" \
+    "return '<!--wick-aws-waf-token:'+c[i].slice(14)+'@'+location.hostname+'-->';}" \
+    "}catch(e){}" \
+    "return '';})()"
+
 
 // ── Globals ────────────────────────────────────────────────────
 
@@ -86,6 +104,64 @@ static void init_base(cef_base_ref_counted_t* base, size_t size) {
 
 // ── Display handler — captures console.log output ─────────────
 
+// The DOM dump arrives as page-visible console output, so a page can forge
+// the AWS WAF token trailer (see DUMP_EXPR). Only a trailer at the very end
+// of the dump counts (wick parses nothing else), and it is kept only when
+// the host it names is the main frame's actual host, read through CEF
+// rather than from the page. A rejected trailer is cut off and the new end
+// checked the same way, so cutting can't expose a forged one behind it.
+// Returns the length to keep.
+static int wick_frame_host_is(cef_browser_t* browser, const char* host, size_t hl) {
+    int ok = 0;
+    cef_frame_t* frame = browser ? browser->get_main_frame(browser) : NULL;
+    if (!frame) return 0;
+    cef_string_userfree_t u = frame->get_url(frame);
+    if (u) {
+        cef_string_utf8_t url = {};
+        cef_string_utf16_to_utf8(u->str, u->length, &url);
+        const char* p = url.str ? strstr(url.str, "://") : NULL;
+        if (p) {
+            p += 3;
+            size_t n = strcspn(p, "/:?#@");
+            ok = hl > 0 && n == hl && strncasecmp(p, host, hl) == 0;
+        }
+        cef_string_utf8_clear(&url);
+        cef_string_userfree_free(u);
+    }
+    frame->base.release(&frame->base);
+    return ok;
+}
+
+static size_t wick_trusted_dump_len(cef_browser_t* browser, const char* html, size_t len) {
+    static const char tag[] = "<!--wick-aws-waf-token:";
+    size_t tl = sizeof(tag) - 1;
+    for (;;) {
+        size_t end = len;
+        while (end > 0 && (html[end - 1] == ' ' || html[end - 1] == '\n' ||
+                           html[end - 1] == '\r' || html[end - 1] == '\t')) {
+            end--;
+        }
+        if (end < tl + 3 || memcmp(html + end - 3, "-->", 3) != 0) return len;
+        size_t start = (size_t)-1;
+        for (size_t i = end - 3 - tl + 1; i-- > 0;) {
+            if (memcmp(html + i, tag, tl) == 0) { start = i; break; }
+        }
+        if (start == (size_t)-1) return len;
+        const char* body = html + start + tl;
+        size_t bl = end - 3 - (start + tl);
+        // The trailer is this tag's comment only if it closes at the end.
+        for (size_t i = 0; i + 3 <= bl; i++) {
+            if (memcmp(body + i, "-->", 3) == 0) return len;
+        }
+        const char* at = NULL;
+        for (size_t i = bl; i-- > 0;) {
+            if (body[i] == '@') { at = body + i; break; }
+        }
+        if (at && wick_frame_host_is(browser, at + 1, (size_t)(body + bl - at - 1))) return len;
+        len = start;
+    }
+}
+
 static int CEF_CALLBACK on_console_message(
     cef_display_handler_t* self, cef_browser_t* browser,
     cef_log_severity_t level, const cef_string_t* message,
@@ -115,6 +191,7 @@ static int CEF_CALLBACK on_console_message(
         strncmp(utf8.str, g_marker, strlen(g_marker)) == 0) {
         const char* html = utf8.str + strlen(g_marker);
         size_t html_len = utf8.length - strlen(g_marker);
+        html_len = wick_trusted_dump_len(browser, html, html_len);
         free(g_html);
         g_html = malloc(html_len);
         if (g_html) {
@@ -528,9 +605,9 @@ int main(int argc, char* argv[]) {
             if (g_browser && !g_source_done) {
                 cef_frame_t* f = g_browser->get_main_frame(g_browser);
                 if (f) {
-                    char js[256];
+                    char js[1024];
                     snprintf(js, sizeof(js),
-                        "console.log('%s'+document.documentElement.outerHTML);",
+                        "console.log('%s'+" DUMP_EXPR ");",
                         g_marker);
                     cef_string_t cef_js = {};
                     cef_string_utf8_to_utf16(js, strlen(js), &cef_js);
@@ -557,7 +634,7 @@ int main(int argc, char* argv[]) {
                     // Refuses to count the page as stable while a
                     // Cloudflare "Just a moment" interstitial is on
                     // screen — see renderer.m for full rationale.
-                    char js[1400];
+                    char js[1900];
                     snprintf(js, sizeof(js),
                         "(function(){"
                         "var last=0,stable=0,t=0;"
@@ -576,7 +653,7 @@ int main(int argc, char* argv[]) {
                         "  var cap=isCF?30000:8000;"
                         "  if(stableHit||t>=cap){"
                         "    clearInterval(iv);"
-                        "    console.log('%s'+document.documentElement.outerHTML);"
+                        "    console.log('%s'+" DUMP_EXPR ");"
                         "  }"
                         "},300);"
                         "})();", g_marker);
@@ -655,9 +732,9 @@ int main(int argc, char* argv[]) {
                 if (g_browser) {
                     cef_frame_t* frame = g_browser->get_main_frame(g_browser);
                     if (frame) {
-                        char js[256];
+                        char js[1024];
                         snprintf(js, sizeof(js),
-                            "console.log('%s'+document.documentElement.outerHTML);",
+                            "console.log('%s'+" DUMP_EXPR ");",
                             g_marker);
                         cef_string_t cef_js = {};
                         cef_string_utf8_to_utf16(js, strlen(js), &cef_js);
@@ -765,9 +842,9 @@ int main(int argc, char* argv[]) {
                 if (g_browser && !g_source_done) {
                     cef_frame_t* f = g_browser->get_main_frame(g_browser);
                     if (f) {
-                        char js[256];
+                        char js[1024];
                         snprintf(js, sizeof(js),
-                            "console.log('%s'+document.documentElement.outerHTML);",
+                            "console.log('%s'+" DUMP_EXPR ");",
                             g_marker);
                         cef_string_t cef_js = {};
                         cef_string_utf8_to_utf16(js, strlen(js), &cef_js);
@@ -792,7 +869,7 @@ int main(int argc, char* argv[]) {
                         // dump while a "Just a moment" / "Performing
                         // security verification" interstitial is
                         // visible. See renderer.m for the macOS twin.
-                        char js[2400];
+                        char js[2900];
                         snprintf(js, sizeof(js),
                             "(function(){"
                             "var sel=%s%s%s;"
@@ -813,7 +890,7 @@ int main(int argc, char* argv[]) {
                             "  var cap=isCF?30000:(sel?20000:8000);"
                             "  if(stableHit||t>=cap){"
                             "    clearInterval(iv);"
-                            "    console.log('%s'+document.documentElement.outerHTML);"
+                            "    console.log('%s'+" DUMP_EXPR ");"
                             "  }"
                             "},300);"
                             "})();",
@@ -833,9 +910,9 @@ int main(int argc, char* argv[]) {
                     if (g_browser) {
                         cef_frame_t* f = g_browser->get_main_frame(g_browser);
                         if (f) {
-                            char js[256];
+                            char js[1024];
                             snprintf(js, sizeof(js),
-                                "console.log('%s'+document.documentElement.outerHTML);",
+                                "console.log('%s'+" DUMP_EXPR ");",
                                 g_marker);
                             cef_string_t cef_js = {};
                             cef_string_utf8_to_utf16(js, strlen(js), &cef_js);

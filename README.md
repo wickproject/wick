@@ -8,7 +8,7 @@ Your AI agent gets blocked on the web. Wick fixes that.
 
 Wick is an MCP server that uses Chrome's actual network stack so the TLS fingerprint is identical to a real browser. It runs locally from your own IP and returns clean markdown. When a page is blocked or needs JavaScript, it can fall back to a real Chromium renderer. It's free and MIT licensed.
 
-On a test of 25 popular sites behind Cloudflare, Akamai, PerimeterX, DataDome and AWS WAF, it returned the real page for 23 ([results](#how-well-it-works)).
+On a test of 25 popular sites behind Cloudflare, Akamai, PerimeterX, DataDome and AWS WAF, it returned the real page for 24 ([results](#how-well-it-works)).
 
 Built by the creator of [Lantern](https://lantern.io), a censorship circumvention tool used by 150M+ people in Iran, China, and Russia. The same TLS evasion techniques that bypass government censors, applied to anti-bot walls.
 
@@ -52,6 +52,8 @@ wick setup
 wick install cef
 ```
 Pages that are blocked or render only with JavaScript need it. It's available for macOS arm64 and Linux x64, and needs no root. On Linux it lists any system libraries it's missing, with the command that installs them. Without it, Wick uses Chrome's network stack alone, and a page that needs the renderer comes back with a hint to install it.
+
+When the renderer gets through an AWS WAF challenge (IMDb, Amazon and others), Wick keeps the site's challenge token in `~/.wick/aws-waf-tokens.json` and sends it on later requests, so those come back in about a second instead of a full render. Pages that build their content with JavaScript can return less this way. IMDb's Top 250 lists 25 titles, so pass `render='cef'` for the whole page. After upgrading Wick, run `wick install cef` again when `wick status` says the renderer has an update.
 
 ## Tools
 
@@ -173,18 +175,18 @@ All endpoints return JSON. [Full API docs](https://getwick.dev/docs.html#api-ser
 
 **Real use, last 30 days** (Wick's anonymous telemetry, to November 29, 2026): of 8,577 fetches across 2,479 sites, 89.6% got a successful response. That overstates a little: until 0.13.7, a challenge page served with a success status counted as a success, and at least 1.2% of fetches were AWS WAF challenges (HTTP 202). About 3% were blocked outright (403, 429, 503 or a CAPTCHA). Most of the rest were 404s and network errors. [Live per-site stats](https://getwick.dev/stats.html).
 
-**25 bot-protected sites** (November 29, 2026; Wick 0.13.7 on macOS from a home connection). A site passes when Wick returns HTTP 200 with the real page, not a challenge, a block or a sign-in wall.
+**25 bot-protected sites** (November 29, 2026; Wick 0.13.8 on macOS from a home connection). A site passes when Wick returns HTTP 200 with the real page, not a challenge, a block or a sign-in wall.
 
 | Protection | Sites | With renderer | Network stack only |
 |---|---|---|---|
 | Minimal | Wikipedia, GitHub, Hacker News, ArXiv, NPR | 5/5 | 5/5 |
 | Cloudflare | Stack Overflow, Medium, ESPN, Craigslist, IMDb | 5/5 | 3/5 |
-| Aggressive | NYTimes, Reddit, Amazon, LinkedIn, Indeed, Zillow, Yelp | 6/7 | 1/7 |
-| PerimeterX / Akamai | Glassdoor, Walmart, Target, Best Buy, Pinterest, Instagram, X | 6/7 | 3/7 |
+| Aggressive | NYTimes, Reddit, Amazon, LinkedIn, Indeed, Zillow, Yelp | 7/7 | 4/7 |
+| PerimeterX / Akamai | Glassdoor, Walmart, Target, Best Buy, Pinterest, Instagram, X | 6/7 | 4/7 |
 | Very aggressive | Bloomberg | 1/1 | 1/1 |
-| **Total** | | **23/25** | **13/25** |
+| **Total** | | **24/25** | **17/25** |
 
-The two misses are sign-in walls: LinkedIn's company page and Instagram's home page show a sign-up page to anyone who isn't logged in. Instagram profile pages, such as `instagram.com/natgeo/`, do return content. "Network stack only" is `render=cronet`, which is what you get without `wick install cef`. Results vary with your IP and over time, as sites change their defenses.
+The one miss with the renderer is Instagram's home page, which shows a sign-in page to anyone who isn't logged in; profile pages, such as `instagram.com/natgeo/`, return content. "Network stack only" is `render=cronet`, which is what you get without `wick install cef`. Results vary with your IP and over time, as sites change their defenses: between two runs that day, Indeed and Pinterest each passed once and failed once without the renderer.
 
 Hosted scraping services (Firecrawl, Bright Data, Browserbase) fetch from their own servers and bill per page or per hour. Wick runs on your machine, from your IP, and is free.
 

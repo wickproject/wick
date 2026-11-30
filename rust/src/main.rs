@@ -21,6 +21,7 @@ mod setup;
 mod site_cache;
 mod site_rules;
 mod update;
+mod waf_token;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
