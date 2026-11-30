@@ -121,12 +121,29 @@ impl std::fmt::Debug for WickServer {
     }
 }
 
+/// Tools to leave out of the MCP server, from `WICK_DISABLE_TOOLS` (comma
+/// separated). The Docker image sets it to the tools that can't work in a
+/// throwaway container: `wick_fetch_to_file` (the file stays in the
+/// container) and `wick_download` (no yt-dlp, same problem).
+fn disabled_tools() -> Vec<String> {
+    std::env::var("WICK_DISABLE_TOOLS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 #[tool_router]
 impl WickServer {
     pub fn new(proxy: Option<&str>) -> Result<Self, anyhow::Error> {
         let client = Client::new(proxy)?;
+        let mut tool_router = Self::tool_router();
+        for name in disabled_tools() {
+            tool_router.remove_route(&name);
+        }
         Ok(Self {
-            tool_router: Self::tool_router(),
+            tool_router,
             client: std::sync::Arc::new(client),
         })
     }

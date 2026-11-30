@@ -10,7 +10,7 @@
 # --build-arg WICK_VERSION=latest for the newest release.
 FROM debian:bookworm-slim
 
-ARG WICK_VERSION=0.13.9
+ARG WICK_VERSION=0.13.10
 # Set by BuildKit to the platform being built (amd64 or arm64).
 ARG TARGETARCH
 RUN apt-get update \
@@ -28,6 +28,10 @@ RUN apt-get update \
 
 USER wick
 # No update checks inside a container; telemetry stays on unless WICK_TELEMETRY=0.
-ENV WICK_NO_UPDATE_CHECK=1
+# A container is thrown away after use, so tools that write files for the
+# user (and wick_download, which also needs yt-dlp) are left out; set
+# WICK_DISABLE_TOOLS= to keep them with a volume mounted.
+ENV WICK_NO_UPDATE_CHECK=1 \
+    WICK_DISABLE_TOOLS=wick_fetch_to_file,wick_download
 ENTRYPOINT ["wick"]
 CMD ["serve", "--mcp"]
