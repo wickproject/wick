@@ -82,13 +82,20 @@ static EARNED: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Whether a render requested for `host` saved a token in the last
-/// minute, clearing the record. A fetch that escalates past an AWS WAF
-/// challenge calls it once before its render (to clear a stale record)
-/// and once after, to decide whether Cronet can get the next page.
+/// minute. After a render, a fetch uses it to decide whether Cronet can get
+/// the host's next page. It isn't consumed, so concurrent fetches of one
+/// host can't take it from each other.
 pub(crate) fn render_earned_token(host: &str) -> bool {
-    let mut earned = EARNED.lock().unwrap_or_else(|p| p.into_inner());
-    earned.retain(|_, t| t.elapsed() < Duration::from_secs(60));
-    earned.remove(&key(host)).is_some()
+    let earned = EARNED.lock().unwrap_or_else(|p| p.into_inner());
+    earned.get(&key(host)).is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+}
+
+/// The trailer's host must be the one requested or its `www.` twin (the
+/// redirect sites like imdb.com make). The trailer comes from page-visible
+/// console output, which a page could forge to name any host.
+fn trusted_host(trailer_host: &str, requested_host: &str) -> bool {
+    let (t, r) = (key(trailer_host), key(requested_host));
+    t == r || t.strip_prefix("www.") == Some(r.as_str()) || r.strip_prefix("www.") == Some(t.as_str())
 }
 
 /// Strip the trailer from `html` and return the (host, token) it names, if
@@ -105,7 +112,8 @@ fn parse_trailer(html: &mut String, requested_host: &str) -> Option<(String, Str
     let body = rest[..end].to_string();
     html.truncate(start);
     let (token, host) = body.rsplit_once('@').unwrap_or((body.as_str(), requested_host));
-    (valid_token(token) && valid_host(host)).then(|| (host.to_string(), token.to_string()))
+    (valid_token(token) && valid_host(host) && trusted_host(host, requested_host))
+        .then(|| (host.to_string(), token.to_string()))
 }
 
 /// Save `token` for `host`. Returns whether it is saved (false without a
@@ -284,6 +292,15 @@ mod tests {
         let mut html = format!("<p>x</p>{TRAILER_START}ab12@evil/host-->");
         assert_eq!(parse_trailer(&mut html, "imdb.com"), None);
         assert_eq!(html, "<p>x</p>");
+    }
+
+    #[test]
+    fn trailer_cannot_name_an_unrelated_host() {
+        let mut html = format!("<p>x</p>{TRAILER_START}ab12@www.amazon.com-->");
+        assert_eq!(parse_trailer(&mut html, "evil.example"), None);
+        assert_eq!(html, "<p>x</p>");
+        let mut html = format!("<p>x</p>{TRAILER_START}ab12@imdb.com-->");
+        assert_eq!(parse_trailer(&mut html, "www.imdb.com"), Some(("imdb.com".into(), "ab12".into())));
     }
 
     #[test]

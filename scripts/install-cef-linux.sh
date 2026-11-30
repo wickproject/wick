@@ -191,8 +191,11 @@ if [[ "$RENDERER_NEEDS_BUILD" -eq 1 ]]; then
 
         # Check if source files exist (from git clone)
         RENDERER_SRC=""
+        # A cached source from an older install (without the current
+        # protocol marker) would rebuild the old renderer; fetch instead.
         for src_dir in "$WICK_DIR/src" "${SCRIPT_DIR:+$SCRIPT_DIR/../rust/cef}"; do
-            if [[ -f "$src_dir/renderer_linux.c" ]]; then
+            if [[ -f "$src_dir/renderer_linux.c" ]] && \
+               grep -q "WICK_RENDERER_PROTOCOL=${RENDERER_PROTOCOL}" "$src_dir/renderer_linux.c"; then
                 RENDERER_SRC="$src_dir"
                 break
             fi

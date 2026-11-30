@@ -192,7 +192,15 @@ pub async fn fetch(
                 let extracted = extract::extract(&html, &parsed, format)?;
                 let content = append_media(&extracted.content, &html, &parsed);
                 let timing_ms = start.elapsed().as_millis() as u64;
-                record_strategy(cache_host, "cef", false, timing_ms);
+                // A render that earned an AWS WAF token (perhaps for the
+                // www. host this one redirects to) means Cronet gets the
+                // next page; a cached "cef" would otherwise never change.
+                let next = if cfg!(feature = "cronet") && crate::waf_token::render_earned_token(host) {
+                    "cronet"
+                } else {
+                    "cef"
+                };
+                record_strategy(cache_host, next, false, timing_ms);
                 analytics::report_fetch(FetchEvent {
                     host, strategy: "cef", escalated_from: None,
                     ok: true, status: 200, timing_ms,
@@ -376,12 +384,20 @@ pub async fn fetch(
     // Cronet blocked but CEF might work — escalate if available, or
     // offer to install CEF on the spot in interactive sessions. The
     // captcha branch above falls through here when CEF could help.
-    if is_block_status(status) && escalated_from.is_none() {
+    // An AWS WAF CAPTCHA (HTTP 405) gets the same chance in CEF: Cronet
+    // can't solve it, and a token Cronet sent was just dropped for it.
+    let waf_405 = status == 405 && crate::waf_token::is_challenge(status, body.as_bytes());
+    if (is_block_status(status) || waf_405) && escalated_from.is_none() {
         if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential).await {
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            record_strategy(cache_host, "cef", false, timing_ms);
+            let next = if cfg!(feature = "cronet") && waf_405 && crate::waf_token::render_earned_token(host) {
+                "cronet"
+            } else {
+                "cef"
+            };
+            record_strategy(cache_host, next, false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-cronet",
                 escalated_from: Some("cronet"),
@@ -487,8 +503,6 @@ pub async fn fetch(
     // second auto-escalation trigger alongside 403/503.
     let js_shell = is_js_required_shell(&body);
     if escalated_from.is_none() && js_shell {
-        // Clear any stale record, so only this render can vouch below.
-        let _ = crate::waf_token::render_earned_token(host);
         if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential).await {
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);

@@ -159,8 +159,11 @@ if [[ "$NEEDS_BUILD" -eq 1 ]]; then
     # Check for source files — prefer a local checkout, fall back to
     # fetching from the wick repo at WICK_VERSION.
     RENDERER_SRC=""
+    # A cached source from an older install (without the current protocol
+    # marker) would rebuild the old renderer; fetch instead.
     for src_dir in "$WICK_DIR/src" "${BASH_SOURCE[0]:+$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../rust/cef}"; do
-        if [[ -f "$src_dir/renderer.m" ]]; then
+        if [[ -f "$src_dir/renderer.m" ]] && \
+           grep -q "WICK_RENDERER_PROTOCOL=${RENDERER_PROTOCOL}" "$src_dir/renderer.m"; then
             RENDERER_SRC="$src_dir"
             break
         fi
