@@ -239,8 +239,9 @@ pub async fn fetch(
     // CAPTCHA detection → auto-solve (BYO CapSolver key) or user-in-the-loop.
     if (status == 403 || status == 503) && is_challenge(&body) {
         // 1. Auto-solve: if CAPSOLVER_API_KEY is set and the CAPTCHA's
-        //    solution is a cookie the retry can send (DataDome).
-        if let Some(cap_key) = crate::captcha_auto::load_capsolver_key() {
+        //    solution is a cookie the retry can send (DataDome). Only the
+        //    Cronet client sends the CAPTCHA cookie jar.
+        if let Some(cap_key) = crate::captcha_auto::load_capsolver_key().filter(|_| cfg!(feature = "cronet")) {
             if let Some(detected) = crate::captcha_auto::detect_captcha(&body)
                 .filter(crate::captcha_auto::auto_solvable)
             {
@@ -1194,6 +1195,15 @@ static CONNECTIVITY_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(Instant,
 static EFFECTIVE_PROXY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
 /// Record the effective proxy at startup. Idempotent — later calls are no-ops.
+/// The proxy fetches use: `--proxy` if given, else `WICK_PROXY`.
+pub fn effective_proxy() -> Option<String> {
+    EFFECTIVE_PROXY
+        .get()
+        .cloned()
+        .flatten()
+        .or_else(|| std::env::var("WICK_PROXY").ok().filter(|s| !s.is_empty()))
+}
+
 pub fn set_proxy(proxy: Option<&str>) {
     let _ = EFFECTIVE_PROXY.set(proxy.map(|s| s.to_string()));
 }

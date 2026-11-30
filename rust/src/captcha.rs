@@ -21,28 +21,24 @@ pub struct Cookie {
     pub path: String,
 }
 
-/// Get stored cookies for a host (from previous CAPTCHA solves): those set
-/// for the host itself or for a domain it is under, as a browser would send
-/// them.
+/// Get stored cookies for a host (from previous CAPTCHA solves). Cookies
+/// are kept per exact host: without a public-suffix list, a parent domain
+/// can't be told apart from a suffix shared by unrelated sites.
 pub fn get_cookies(host: &str) -> Vec<Cookie> {
-    let host = host.to_ascii_lowercase();
     let jar = COOKIE_JAR.lock().unwrap_or_else(|p| p.into_inner());
-    jar.iter()
-        .filter(|(domain, _)| host == **domain || host.ends_with(&format!(".{domain}")))
-        .flat_map(|(_, cookies)| cookies.iter().cloned())
-        .collect()
+    jar.get(&host.to_ascii_lowercase()).cloned().unwrap_or_default()
 }
 
-/// Keep a cookie a CAPTCHA solve earned, for `domain` and the hosts under
-/// it. Names and values are limited to cookie-safe characters, so a solver
-/// response can't inject other headers.
-pub fn store_cookie(domain: &str, name: &str, value: &str) {
+/// Keep a cookie a CAPTCHA solve earned, for exactly `host`. Names and
+/// values are limited to cookie-safe characters, so a solver response
+/// can't inject other headers.
+pub fn store_cookie(host: &str, name: &str, value: &str) {
     let safe = |s: &str, extra: &[u8]| {
         !s.is_empty()
             && s.len() <= 4096
             && s.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
     };
-    let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+    let domain = host.trim_start_matches('.').to_ascii_lowercase();
     if !safe(&domain, b".-") || !safe(name, b"_-.") || !safe(value, b"_-.~+/=:%!*") {
         return;
     }
@@ -97,13 +93,16 @@ pub async fn solve(url: &str) -> Result<Vec<Cookie>> {
 
     let cookies = result?;
 
-    // Store cookies for future requests
-    if let Some(first) = cookies.first() {
-        let domain = first.domain.trim_start_matches('.').to_string();
-        COOKIE_JAR
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(domain.to_ascii_lowercase(), cookies.clone());
+    // Keep the cookies set for the page's own host (or a domain it is
+    // under), for that host: third-party cookies from CAPTCHA iframes
+    // (google.com, hcaptcha.com) mustn't be sent to other sites.
+    if let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)) {
+        for c in &cookies {
+            let d = c.domain.trim_start_matches('.').to_ascii_lowercase();
+            if host == d || host.ends_with(&format!(".{d}")) {
+                store_cookie(&host, &c.name, &c.value);
+            }
+        }
     }
 
     Ok(cookies)
@@ -137,10 +136,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jar_matches_the_domain_and_hosts_under_it_only() {
+    fn jar_is_per_exact_host() {
         store_cookie("jar-test.example", "cf_clearance", "abc");
-        assert_eq!(cookie_header("jar-test.example").as_deref(), Some("cf_clearance=abc"));
-        assert_eq!(cookie_header("www.jar-test.example").as_deref(), Some("cf_clearance=abc"));
+        assert_eq!(cookie_header("JAR-test.example").as_deref(), Some("cf_clearance=abc"));
+        assert_eq!(cookie_header("www.jar-test.example"), None);
         assert_eq!(cookie_header("evil-jar-test.example"), None);
         assert_eq!(cookie_header("example"), None);
     }

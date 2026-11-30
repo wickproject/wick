@@ -8,7 +8,7 @@
 //! expires, so later fetches send it over Cronet: about 1 s instead of a
 //! 7 s render.
 //!
-//! The renderer (protocol v4-waf-token) appends the token and the host of
+//! The renderer (since protocol v4-waf-token) appends the token and the host of
 //! the page it ended on to its DOM dump as
 //! `<!--wick-aws-waf-token:TOKEN@HOST-->`; `cef.rs` strips it and calls
 //! [`take_from_render`]. `engine.rs` sends the cookie on Cronet requests to

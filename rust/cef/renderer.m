@@ -45,7 +45,7 @@ __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
 // Features:
 //   - Stealth patches injected at on_load_start + on_load_end fixup
 //   - Smart content polling (waits for SPA hydration)
-//   - Rendered DOM capture via console.log (not get_source)
+//   - Rendered DOM capture via console.log; get_source when scripts are blocked
 //   - CAPTCHA iframe detection and auto-click
 //   - WebGL support via macOS Metal/OpenGL
 //   - Cookie injection for CAPTCHA retry
@@ -88,6 +88,10 @@ static char g_click_prefix[48];
 // Ping state for pages that block scripts (see wick_send_ping).
 static int g_ping_seen = 0;
 static long long g_ping_sent_ms = 0;
+// One get_source fallback per render; replies tagged with an older render's
+// generation (a slow reply after the render moved on) are ignored.
+static int g_fallback_tried = 0;
+static int g_render_gen = 0;
 static char g_cookie[2048] = {};
 // Optional CSS selector to wait for before dumping the DOM. Set per-render
 // via the daemon stdin protocol (URL\tSELECTOR\n). Empty = no selector,
@@ -233,33 +237,39 @@ static cef_display_handler_t g_display_handler;
 
 // ── String visitor (fallback) ─────────────────────────────────
 
+typedef struct {
+    cef_string_visitor_t visitor;
+    int gen;
+} wick_visitor_t;
+
 static void CEF_CALLBACK visitor_visit(cef_string_visitor_t* self,
                                         const cef_string_t* string) {
-    (void)self;
-    if (g_source_done) return;
+    if (g_source_done || ((wick_visitor_t*)self)->gen != g_render_gen) return;
     free(g_html);
     g_html = NULL;
     g_html_len = 0;
     if (string && string->str) {
         cef_string_utf8_t utf8 = {};
         cef_string_utf16_to_utf8(string->str, string->length, &utf8);
-        g_html = malloc(utf8.length);
+        // The same trailer check as a console dump: a page's own source can
+        // carry a forged token trailer too.
+        size_t keep = wick_trusted_dump_len(g_browser, utf8.str, utf8.length);
+        g_html = malloc(keep ? keep : 1);
         if (g_html) {
-            memcpy(g_html, utf8.str, utf8.length);
-            g_html_len = utf8.length;
+            memcpy(g_html, utf8.str, keep);
+            g_html_len = keep;
         }
         cef_string_utf8_clear(&utf8);
     }
     g_source_done = 1;
 }
 
-static cef_string_visitor_t g_html_visitor;
 
 // ── Pages that block scripts ──────────────────────────────────
 // Every dump above is injected JavaScript. A page served with a CSP
 // `sandbox` (raw.githubusercontent.com and others) runs none of it, so it
 // would never dump. A ping sent with the content poller tells whether
-// scripts run: if it hasn't come back after 2.5 s, or a dump never arrives
+// scripts run: if it hasn't come back after 4 s, or a dump never arrives
 // by a timeout, take the frame's source through CEF instead.
 
 static long long wick_now_ms(void) {
@@ -285,10 +295,20 @@ static void wick_send_ping(void) {
 }
 
 static void wick_source_fallback(void) {
-    if (g_source_done || !g_browser) return;
+    if (g_source_done || g_fallback_tried || !g_browser) return;
+    g_fallback_tried = 1;
     cef_frame_t* f = g_browser->get_main_frame(g_browser);
     if (!f) return;
-    f->get_source(f, &g_html_visitor);
+    // A visitor per request, tagged with this render, so a reply arriving
+    // after the render gave up can't become the next URL's page. Handlers
+    // here aren't reference counted, so it is never freed: a few bytes per
+    // script-blocked page.
+    wick_visitor_t* v = calloc(1, sizeof(wick_visitor_t));
+    if (!v) { f->base.release(&f->base); return; }
+    init_base(&v->visitor.base, sizeof(cef_string_visitor_t));
+    v->visitor.visit = visitor_visit;
+    v->gen = g_render_gen;
+    f->get_source(f, &v->visitor);
     f->base.release(&f->base);
     for (int i = 0; i < 300 && !g_source_done; i++) {
         cef_do_message_loop_work();
@@ -297,7 +317,8 @@ static void wick_source_fallback(void) {
 }
 
 static int wick_scripts_blocked(void) {
-    return g_ping_sent_ms && !g_ping_seen && wick_now_ms() - g_ping_sent_ms >= 2500;
+    return g_ping_sent_ms && !g_ping_seen && !g_fallback_tried &&
+           wick_now_ms() - g_ping_sent_ms >= 4000;
 }
 
 // ── POST_LOAD_FIXUP for properties CEF resets ─────────────────
@@ -471,6 +492,8 @@ static void render_url_smart(const char* url) {
     const int tick_ms = 50;
     int poll_injected = 0;
     g_ping_sent_ms = 0;
+    g_fallback_tried = 0;
+    g_render_gen++;
     int last_nav = g_nav_count;
     int total_ms = 0;
     // Selector mode needs longer outer caps than smart-stability mode: the
@@ -493,6 +516,7 @@ static void render_url_smart(const char* url) {
             last_nav = g_nav_count;
             post_load_ms = 0;
             poll_injected = 0;
+            g_ping_sent_ms = 0;
         }
         if (total_ms >= total_cap) {
             // Absolute timeout — force dump whatever is in the DOM
@@ -620,6 +644,7 @@ static void render_url_smart(const char* url) {
                     post_load_ms = 0;
                     g_load_done = 0;
                     poll_injected = 0;
+                    g_ping_sent_ms = 0;
                 }
             }
 
@@ -704,8 +729,6 @@ int main(int argc, char* argv[]) {
     }
 
     // Initialize handlers
-    init_base(&g_html_visitor.base, sizeof(cef_string_visitor_t));
-    g_html_visitor.visit = visitor_visit;
 
     init_base(&g_display_handler.base, sizeof(cef_display_handler_t));
     g_display_handler.on_console_message = on_console_message;
@@ -800,6 +823,8 @@ int main(int argc, char* argv[]) {
         const int tick_ms = 50;
         int poll_injected = 0;
         g_ping_sent_ms = 0;
+        g_fallback_tried = 0;
+        g_render_gen++;
 
         while (!g_source_done) {
             cef_do_message_loop_work();

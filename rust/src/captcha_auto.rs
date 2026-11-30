@@ -193,39 +193,32 @@ pub async fn solve(capsolver_key: &str, page_url: &str, captcha: &CaptchaType) -
     if !auto_solvable(captcha) {
         bail!("CapSolver's solution for this CAPTCHA type can't be applied on a retry");
     }
+    solve_with(&api_base(), capsolver_key, page_url, captcha).await
+}
+
+async fn solve_with(api: &str, capsolver_key: &str, page_url: &str, captcha: &CaptchaType) -> Result<()> {
     let host = url::Url::parse(page_url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
         .ok_or_else(|| anyhow::anyhow!("no host in {page_url}"))?;
-    let cookie = solve_task(capsolver_key, page_url, captcha).await?;
-    let (name, value, domain) =
-        parse_set_cookie(&cookie, &host).ok_or_else(|| anyhow::anyhow!("CapSolver returned an unusable cookie"))?;
-    crate::captcha::store_cookie(&domain, &name, &value);
+    let cookie = solve_task(api, capsolver_key, page_url, captcha).await?;
+    let (name, value) =
+        parse_set_cookie(&cookie).ok_or_else(|| anyhow::anyhow!("CapSolver returned an unusable cookie"))?;
+    // Kept for the page's exact host: the solver's Domain attribute isn't
+    // trusted (it could name a public suffix such as `.com`).
+    crate::captcha::store_cookie(&host, &name, &value);
     Ok(())
 }
 
-/// A DataDome solution cookie, "datadome=VALUE; Max-Age=...; Domain=.site;
-/// Path=/; Secure", as (name, value, domain). The domain must be the page's
-/// host or a domain it is under; otherwise the page's host is used.
-fn parse_set_cookie(cookie: &str, host: &str) -> Option<(String, String, String)> {
-    let mut parts = cookie.split(';').map(str::trim);
-    let (name, value) = parts.next()?.split_once('=')?;
-    if name.is_empty() || value.is_empty() {
-        return None;
-    }
-    let host = host.to_ascii_lowercase();
-    let domain = parts
-        .filter_map(|p| p.split_once('='))
-        .find(|(k, _)| k.eq_ignore_ascii_case("domain"))
-        .map(|(_, d)| d.trim_start_matches('.').to_ascii_lowercase())
-        .filter(|d| host == *d || host.ends_with(&format!(".{d}")))
-        .unwrap_or(host);
-    Some((name.to_string(), value.to_string(), domain))
+/// The (name, value) of a DataDome solution cookie,
+/// "datadome=VALUE; Max-Age=...; Domain=.site; Path=/; Secure".
+fn parse_set_cookie(cookie: &str) -> Option<(String, String)> {
+    let (name, value) = cookie.split(';').next()?.trim().split_once('=')?;
+    (!name.is_empty() && !value.is_empty()).then(|| (name.to_string(), value.to_string()))
 }
 
-async fn solve_task(capsolver_key: &str, page_url: &str, captcha: &CaptchaType) -> Result<String> {
+async fn solve_task(api: &str, capsolver_key: &str, page_url: &str, captcha: &CaptchaType) -> Result<String> {
     let client = reqwest::Client::new();
-    let api = api_base();
 
     let task = match captcha {
         CaptchaType::Turnstile { site_key } => serde_json::json!({
@@ -247,12 +240,15 @@ async fn solve_task(capsolver_key: &str, page_url: &str, captcha: &CaptchaType) 
             if captcha_url.contains("t=bv") {
                 bail!("DataDome: IP is banned (t=bv). Residential IP required.");
             }
-            let proxy = std::env::var("WICK_PROXY").unwrap_or_default();
+            // DataDome ties its cookie to the user agent and IP, so solve
+            // as the client that will retry: wick's own user agent, through
+            // the proxy wick uses (if any).
+            let proxy = crate::fetch::effective_proxy().unwrap_or_default();
             let mut task = serde_json::json!({
                 "type": "DatadomeSliderTask",
                 "websiteURL": page_url,
                 "captchaUrl": captcha_url,
-                "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+                "userAgent": crate::engine::chrome_user_agent()
             });
             if !proxy.is_empty() {
                 let proxy_clean = proxy
@@ -364,17 +360,8 @@ mod tests {
     #[test]
     fn parses_a_datadome_solution_cookie() {
         let c = "datadome=AbC~123_x; Max-Age=31536000; Domain=.example.com; Path=/; Secure; SameSite=Lax";
-        assert_eq!(
-            parse_set_cookie(c, "www.example.com"),
-            Some(("datadome".into(), "AbC~123_x".into(), "example.com".into()))
-        );
-    }
-
-    #[test]
-    fn a_foreign_cookie_domain_falls_back_to_the_page_host() {
-        let c = "datadome=v; Domain=.other.com; Path=/";
-        assert_eq!(parse_set_cookie(c, "www.example.com").unwrap().2, "www.example.com");
-        assert_eq!(parse_set_cookie("noequals; Path=/", "example.com"), None);
+        assert_eq!(parse_set_cookie(c), Some(("datadome".into(), "AbC~123_x".into())));
+        assert_eq!(parse_set_cookie("noequals; Path=/"), None);
     }
 
     #[test]
@@ -386,7 +373,7 @@ mod tests {
     }
 
     /// End to end against a mock CapSolver: the solution cookie lands in
-    /// the CAPTCHA jar for the page's host and the hosts under its domain.
+    /// the CAPTCHA jar for the page's exact host.
     #[tokio::test]
     async fn solve_stores_the_datadome_cookie() {
         use axum::{routing::post, Json, Router};
@@ -402,16 +389,17 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        std::env::set_var("WICK_CAPSOLVER_API", format!("http://{addr}"));
-
         let captcha = CaptchaType::DataDome { captcha_url: "https://geo.captcha-delivery.com/captcha/?t=fe".into() };
-        solve("test-key", "https://www.dd-test.example/item/1", &captcha).await.unwrap();
-        std::env::remove_var("WICK_CAPSOLVER_API");
+        solve_with(&format!("http://{addr}"), "test-key", "https://www.dd-test.example/item/1", &captcha)
+            .await
+            .unwrap();
 
+        // Kept for the exact host, despite the cookie's Domain=.dd-test.example.
         assert_eq!(
             crate::captcha::cookie_header("www.dd-test.example").as_deref(),
             Some("datadome=mockvalue123")
         );
+        assert_eq!(crate::captcha::cookie_header("dd-test.example"), None);
         assert_eq!(crate::captcha::cookie_header("other.example"), None);
     }
 
