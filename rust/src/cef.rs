@@ -357,7 +357,12 @@ pub(crate) fn stale_renderer() -> Option<(PathBuf, bool)> {
     if bin.windows(RENDERER_PROTOCOL.len()).any(|w| w == RENDERER_PROTOCOL) {
         return None;
     }
-    let managed = real_home().is_some_and(|h| path.starts_with(h.join(".wick").join("cef")));
+    let mut managed = real_home().is_some_and(|h| path.starts_with(h.join(".wick").join("cef")));
+    // On Linux the installer updates only a bundle it put there, marked by
+    // WICK_VERSION; it leaves a hand-built renderer in ~/.wick/cef alone.
+    if cfg!(target_os = "linux") {
+        managed = managed && path.parent().is_some_and(|d| d.join("WICK_VERSION").exists());
+    }
     Some((path, managed))
 }
 

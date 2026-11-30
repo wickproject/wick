@@ -177,12 +177,7 @@ pub async fn fetch(
             && !data_path
             && should_use_cef_first(
                 rule.as_ref().map(|r| r.render.as_str()),
-                // A saved AWS WAF token lets Cronet through, so a cached
-                // "cef" (learned from the challenge) doesn't apply.
-                cached
-                    .as_ref()
-                    .map(|s| s.strategy.as_str())
-                    .filter(|_| crate::waf_token::token_for(host).is_none()),
+                cached.as_ref().map(|s| s.strategy.as_str()),
                 cef_installed,
             ));
 

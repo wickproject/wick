@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <libgen.h>
 #include <unistd.h>
 #include <limits.h>
@@ -103,6 +104,49 @@ static void init_base(cef_base_ref_counted_t* base, size_t size) {
 
 // ── Display handler — captures console.log output ─────────────
 
+// The DOM dump arrives as page-visible console output, so a page can forge
+// the AWS WAF token trailer (see DUMP_EXPR). Keep the trailer only when the
+// host it names is the main frame's actual host, read through CEF rather
+// than from the page; otherwise cut it off. Returns the length to keep.
+static size_t wick_trusted_dump_len(cef_browser_t* browser, const char* html, size_t len) {
+    static const char tag[] = "<!--wick-aws-waf-token:";
+    size_t tl = sizeof(tag) - 1;
+    if (len < tl) return len;
+    size_t start = (size_t)-1;
+    for (size_t i = len - tl + 1; i-- > 0;) {
+        if (memcmp(html + i, tag, tl) == 0) { start = i; break; }
+    }
+    if (start == (size_t)-1) return len;
+    const char* at = NULL;
+    const char* end = NULL;
+    for (size_t i = start + tl; i + 3 <= len; i++) {
+        if (html[i] == '@') at = html + i;
+        if (memcmp(html + i, "-->", 3) == 0) { end = html + i; break; }
+    }
+    if (!at || !end) return start;
+    const char* host = at + 1;
+    size_t hl = (size_t)(end - host);
+    int ok = 0;
+    cef_frame_t* frame = browser ? browser->get_main_frame(browser) : NULL;
+    if (frame) {
+        cef_string_userfree_t u = frame->get_url(frame);
+        if (u) {
+            cef_string_utf8_t url = {};
+            cef_string_utf16_to_utf8(u->str, u->length, &url);
+            const char* p = url.str ? strstr(url.str, "://") : NULL;
+            if (p) {
+                p += 3;
+                size_t n = strcspn(p, "/:?#@");
+                ok = hl > 0 && n == hl && strncasecmp(p, host, hl) == 0;
+            }
+            cef_string_utf8_clear(&url);
+            cef_string_userfree_free(u);
+        }
+        frame->base.release(&frame->base);
+    }
+    return ok ? len : start;
+}
+
 static int CEF_CALLBACK on_console_message(
     cef_display_handler_t* self, cef_browser_t* browser,
     cef_log_severity_t level, const cef_string_t* message,
@@ -132,6 +176,7 @@ static int CEF_CALLBACK on_console_message(
         strncmp(utf8.str, g_marker, strlen(g_marker)) == 0) {
         const char* html = utf8.str + strlen(g_marker);
         size_t html_len = utf8.length - strlen(g_marker);
+        html_len = wick_trusted_dump_len(browser, html, html_len);
         free(g_html);
         g_html = malloc(html_len);
         if (g_html) {
