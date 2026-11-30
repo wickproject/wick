@@ -168,13 +168,13 @@ pub async fn fetch(
         }
     }
     // Data files skip a CEF-first rule (Chromium would turn them into its
-    // viewer's HTML), unless the host needs the residential exit, which only
-    // CEF uses. They also don't update the host's cached strategy, which is
+    // viewer's HTML), and never update the host's cached strategy, which is
     // about its pages.
     let data_path = is_data_path(&parsed);
+    let cache_host = if data_path { None } else { Some(host) };
     let cef_first = render == RenderMode::Cef
         || (render == RenderMode::Auto
-            && !(data_path && !use_residential)
+            && !data_path
             && should_use_cef_first(
                 rule.as_ref().map(|r| r.render.as_str()),
                 cached.as_ref().map(|s| s.strategy.as_str()),
@@ -187,7 +187,7 @@ pub async fn fetch(
                 let extracted = extract::extract(&html, &parsed, format)?;
                 let content = append_media(&extracted.content, &html, &parsed);
                 let timing_ms = start.elapsed().as_millis() as u64;
-                site_cache::record(host, "cef", false, timing_ms);
+                record_strategy(cache_host, "cef", false, timing_ms);
                 analytics::report_fetch(FetchEvent {
                     host, strategy: "cef", escalated_from: None,
                     ok: true, status: 200, timing_ms,
@@ -205,13 +205,13 @@ pub async fn fetch(
                 // Forced CEF: surface the failure rather than silently
                 // falling through to a transport the caller said not to use.
                 if render == RenderMode::Cef {
-                    site_cache::record(host, "cef_timeout", false, timing_ms);
+                    record_strategy(cache_host, "cef_timeout", false, timing_ms);
                     return Err(anyhow::anyhow!("CEF renderer failed: {}", e));
                 }
                 tracing::warn!("CEF renderer failed: {}. Falling back to Cronet.", e);
                 // Mark this host as cef_timeout so the next fetch won't pay
                 // the CEF-first cost again until cef succeeds and overwrites it.
-                site_cache::record(host, "cef_timeout", false, timing_ms);
+                record_strategy(cache_host, "cef_timeout", false, timing_ms);
                 // Fall through to Cronet.
             }
         }
@@ -263,7 +263,7 @@ pub async fn fetch(
                             // CAPTCHA might be gone or the cookies might
                             // persist on the next visit. Telemetry tags
                             // it as captcha-auto for our analysis.
-                            site_cache::record(host, "cronet", false, timing_ms);
+                            record_strategy(cache_host, "cronet", false, timing_ms);
                             analytics::report_fetch(FetchEvent {
                                 host, strategy: "captcha-auto",
                                 escalated_from: Some("cronet"),
@@ -304,7 +304,7 @@ pub async fn fetch(
                     if retry.status < 400 {
                         let extracted = extract::extract(&retry.body, &parsed, format)?;
                         // Cache the underlying transport, not the CAPTCHA flow.
-                        site_cache::record(host, "cronet", false, timing_ms);
+                        record_strategy(cache_host, "cronet", false, timing_ms);
                         analytics::report_fetch(FetchEvent {
                             host, strategy: "captcha-interactive",
                             escalated_from: Some("cronet"),
@@ -376,7 +376,7 @@ pub async fn fetch(
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            site_cache::record(host, "cef", false, timing_ms);
+            record_strategy(cache_host, "cef", false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-cronet",
                 escalated_from: Some("cronet"),
@@ -464,9 +464,7 @@ pub async fn fetch(
     // newlines and gets every `#`, `*` and `_` backslash-escaped.
     if is_plain_text(content_type.as_deref()) {
         let timing_ms = start.elapsed().as_millis() as u64;
-        if !data_path {
-            site_cache::record(host, "cronet", false, timing_ms);
-        }
+        record_strategy(cache_host, "cronet", false, timing_ms);
         analytics::report_fetch(FetchEvent {
             host, strategy: "cronet", escalated_from,
             ok: true, status, timing_ms,
@@ -488,7 +486,7 @@ pub async fn fetch(
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            site_cache::record(host, "cef", false, timing_ms);
+            record_strategy(cache_host, "cef", false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-js-shell",
                 escalated_from: Some("cronet"),
@@ -538,8 +536,8 @@ pub async fn fetch(
     let timing_ms = start.elapsed().as_millis() as u64;
     // A shell isn't the page: don't teach the cache that Cronet works here,
     // and don't count it as a success.
-    if !js_shell && !data_path {
-        site_cache::record(host, "cronet", false, timing_ms);
+    if !js_shell {
+        record_strategy(cache_host, "cronet", false, timing_ms);
     }
     analytics::report_fetch(FetchEvent {
         host, strategy: if js_shell { "cronet-js-shell" } else { "cronet" }, escalated_from,
@@ -1349,6 +1347,12 @@ fn is_js_required_shell(body: &str) -> bool {
     // pages that read a form field of that name from matching.
     let reddit_pow = lower.contains("nameditem(\"solution\")") && lower.contains("redditstatic.com");
     reddit_pow || SIGNALS.iter().any(|s| lower.contains(s))
+}
+
+fn record_strategy(host: Option<&str>, strategy: &str, needs_residential: bool, time_ms: u64) {
+    if let Some(host) = host {
+        site_cache::record(host, strategy, needs_residential, time_ms);
+    }
 }
 
 /// A URL whose path names a data file (Reddit's `.json` listings, RSS and
