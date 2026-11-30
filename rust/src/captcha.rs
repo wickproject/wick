@@ -38,6 +38,11 @@ pub fn store_cookie(host: &str, path: &str, name: &str, value: &str) {
     // ASCII except space, `"`, `,`, `;` and `\`, and may be empty).
     let token = |b: u8| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b);
     let octet = |b: u8| b.is_ascii_graphic() && !b"\",;\\".contains(&b);
+    // A value may also be cookie-octets wrapped in double quotes.
+    let unquoted = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value);
     // aws-waf-token lives in waf_token's store; sending it from here too
     // would put a stale copy next to the fresh one.
     if name == "aws-waf-token" {
@@ -49,7 +54,7 @@ pub fn store_cookie(host: &str, path: &str, name: &str, value: &str) {
         || name.is_empty()
         || !name.bytes().all(token)
         || value.len() > 8192
-        || !value.bytes().all(octet)
+        || !unquoted.bytes().all(octet)
     {
         return;
     }
@@ -141,7 +146,9 @@ pub async fn solve(url: &str) -> Result<Vec<Cookie>> {
                 if c.name == "aws-waf-token" {
                     // One source for this cookie: the AWS WAF token store,
                     // which also drops it when the site challenges again.
-                    crate::waf_token::store_solved(&host, &c.value);
+                    // It takes a file lock, so off the async worker.
+                    let (h, v) = (host.clone(), c.value.clone());
+                    let _ = tokio::task::spawn_blocking(move || crate::waf_token::store_solved(&h, &v)).await;
                 } else {
                     store_cookie(&host, &c.path, &c.name, &c.value);
                 }
@@ -207,6 +214,14 @@ mod tests {
         assert_eq!(cookie_header("empty-test.example", "/").as_deref(), Some("flag="));
         store_cookie("empty-test.example", "/", "flag", "1");
         assert_eq!(cookie_header("empty-test.example", "/").as_deref(), Some("flag=1"));
+    }
+
+    #[test]
+    fn a_quoted_value_is_kept() {
+        store_cookie("quote-test.example", "/", "q", "\"abc\"");
+        assert_eq!(cookie_header("quote-test.example", "/").as_deref(), Some("q=\"abc\""));
+        store_cookie("quote-test.example", "/", "bad", "\"a\"b\"");
+        assert_eq!(cookie_header("quote-test.example", "/").as_deref(), Some("q=\"abc\""));
     }
 
     #[test]
