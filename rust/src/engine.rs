@@ -6,7 +6,7 @@ use crate::cronet;
 
 // Must match the Chromium that libcronet is built from (scripts/download-*),
 // so the TLS fingerprint and the claimed browser agree.
-const CHROME_MAJOR: &str = "154";
+const CHROME_MAJOR: usize = 154;
 
 /// HTTP client with Chrome-equivalent headers.
 /// With the `cronet` feature, uses Chromium's actual network stack.
@@ -90,7 +90,8 @@ impl Client {
         for _ in 0..=20 {
             let host = url_host(&url);
             let sent = https_token(&url);
-            let mut headers: Vec<(&str, &str)> = chrome_header_pairs();
+            let https = url.starts_with("https:");
+            let mut headers: Vec<(&str, &str)> = chrome_header_pairs_for(https);
             let cookie = cookie_for_hop(&url, sent.as_ref().map(|(_, t)| t.as_str()));
             if let Some(c) = cookie.as_deref() {
                 headers.push(("Cookie", c));
@@ -238,25 +239,31 @@ pub fn chrome_user_agent() -> String {
 }
 
 /// Header pairs for Cronet (name, value): what Chrome sends for a
-/// top-level navigation typed into the address bar, in Chrome's order. The
+/// top-level navigation typed into the address bar, in Chrome's order and
+/// with Chrome's HTTP/1.1 casing (HTTP/2 and 3 lowercase every name). The
 /// user agent is passed here, not left to Cronet, which would append it last
-/// (a tell: Chrome sends it right after the client hints).
+/// (a tell: Chrome sends it right after the client hints). Client hints and
+/// Sec-Fetch-* go only to https, as in Chrome (secure contexts only).
 #[cfg(feature = "cronet")]
-fn chrome_header_pairs() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("sec-ch-ua", sec_ch_ua()),
-        ("sec-ch-ua-mobile", "?0"),
-        ("sec-ch-ua-platform", "\"macOS\""),
-        ("upgrade-insecure-requests", "1"),
-        ("user-agent", user_agent()),
-        ("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"),
-        ("sec-fetch-site", "none"),
-        ("sec-fetch-mode", "navigate"),
-        ("sec-fetch-user", "?1"),
-        ("sec-fetch-dest", "document"),
-        ("accept-encoding", "gzip, deflate, br, zstd"),
-        ("accept-language", "en-US,en;q=0.9"),
-    ]
+fn chrome_header_pairs_for(https: bool) -> Vec<(&'static str, &'static str)> {
+    let mut h = Vec::with_capacity(12);
+    if https {
+        h.push(("sec-ch-ua", sec_ch_ua()));
+        h.push(("sec-ch-ua-mobile", "?0"));
+        h.push(("sec-ch-ua-platform", "\"macOS\""));
+    }
+    h.push(("Upgrade-Insecure-Requests", "1"));
+    h.push(("User-Agent", user_agent()));
+    h.push(("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"));
+    if https {
+        h.push(("Sec-Fetch-Site", "none"));
+        h.push(("Sec-Fetch-Mode", "navigate"));
+        h.push(("Sec-Fetch-User", "?1"));
+        h.push(("Sec-Fetch-Dest", "document"));
+    }
+    h.push(("Accept-Encoding", "gzip, deflate, br, zstd"));
+    h.push(("Accept-Language", "en-US,en;q=0.9"));
+    h
 }
 
 #[cfg(feature = "cronet")]
@@ -267,8 +274,7 @@ fn user_agent() -> &'static str {
 
 #[cfg(feature = "cronet")]
 fn sec_ch_ua() -> &'static str {
-    static V: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| brand_list(CHROME_MAJOR.parse().unwrap_or(154)));
+    static V: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| brand_list(CHROME_MAJOR));
     &V
 }
 
@@ -308,10 +314,7 @@ fn chrome_headers_reqwest() -> reqwest::header::HeaderMap {
     h.insert("Cache-Control", HeaderValue::from_static("max-age=0"));
     h.insert(
         "Sec-Ch-Ua",
-        HeaderValue::from_str(&format!(
-            "{}",
-            brand_list(CHROME_MAJOR.parse().unwrap_or(154))
-        )).unwrap(),
+        HeaderValue::from_str(&brand_list(CHROME_MAJOR)).unwrap(),
     );
     h.insert("Sec-Ch-Ua-Mobile", HeaderValue::from_static("?0"));
     h.insert("Sec-Ch-Ua-Platform", HeaderValue::from_static("\"macOS\""));
@@ -345,6 +348,25 @@ mod tests {
 
 #[cfg(test)]
 mod brand_tests {
+    #[test]
+    fn user_agent_is_reduced_and_matches_the_brand_list() {
+        let ua = super::chrome_user_agent();
+        assert!(ua.contains(&format!("Chrome/{}.0.0.0 ", super::CHROME_MAJOR)), "{ua}");
+        assert!(!ua.contains("HeadlessChrome") && !ua.contains("Electron"));
+        assert!(super::brand_list(super::CHROME_MAJOR).contains(&format!("\"Chromium\";v=\"{}\"", super::CHROME_MAJOR)));
+    }
+
+    #[cfg(feature = "cronet")]
+    #[test]
+    fn client_hints_and_sec_fetch_only_over_https() {
+        let names = |https| super::chrome_header_pairs_for(https).iter().map(|(n, _)| n.to_ascii_lowercase()).collect::<Vec<_>>();
+        let plain = names(false);
+        assert!(!plain.iter().any(|n| n.starts_with("sec-")), "{plain:?}");
+        let secure = names(true);
+        assert_eq!(secure.first().map(String::as_str), Some("sec-ch-ua"));
+        assert!(secure.iter().any(|n| n == "sec-fetch-mode"));
+    }
+
     #[test]
     fn matches_real_chrome_158() {
         // Captured from Chrome 158's request to tls.peet.ws.

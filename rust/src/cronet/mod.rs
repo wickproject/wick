@@ -32,8 +32,11 @@ impl Engine {
             ffi::Cronet_EngineParams_enable_brotli_set(params, true);
             ffi::Cronet_EngineParams_user_agent_set(params, ua.as_ptr());
             ffi::Cronet_EngineParams_storage_path_set(params, sp.as_ptr());
-            ffi::Cronet_EngineParams_http_cache_mode_set(params, ffi::HTTP_CACHE_MODE_DISK);
-            ffi::Cronet_EngineParams_http_cache_max_size_set(params, 50 * 1024 * 1024);
+            // No HTTP response cache: an agent re-reading a page (say, a
+            // file it just pushed) must get the current copy. Chrome's
+            // address-bar navigation doesn't send Cache-Control, so this
+            // is what keeps responses fresh.
+            ffi::Cronet_EngineParams_http_cache_mode_set(params, ffi::HTTP_CACHE_MODE_DISABLED);
             ffi::Cronet_EngineParams_enable_check_result_set(params, false);
 
             // Configure SOCKS proxy if specified

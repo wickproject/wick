@@ -494,7 +494,12 @@ pub async fn fetch(
     // second auto-escalation trigger alongside 403/503.
     let js_shell = is_js_required_shell(&body);
     if escalated_from.is_none() && js_shell {
-        if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential).await {
+        // A render that lands on Reddit's reCAPTCHA wall again didn't get
+        // past it (CEF can't solve reCAPTCHA): not a success.
+        let rendered = cef_render_or_install(url, effective_selector, render, use_residential)
+            .await
+            .filter(|h| !reddit_captcha_wall(&h.to_lowercase()));
+        if let Some(html) = rendered {
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
@@ -1374,13 +1379,23 @@ fn is_js_required_shell(body: &str) -> bool {
         "when you have eliminated the javascript",       // Google "Sherlock" variant — Maps and a few others
         "we need to verify that you're not a robot",     // AWS WAF challenge (IMDb, Amazon), served as HTTP 202
         "we need to verify that you’re not a robot",     // AWS WAF (curly apostrophe)
-        "<title>reddit - prove your humanity</title>",   // Reddit's reCAPTCHA wall, served as HTTP 200
     ];
     // Reddit's proof-of-work page: a script fills a "solution" field and
     // submits the form. Requiring Reddit's static-asset host keeps other
     // pages that read a form field of that name from matching.
     let reddit_pow = lower.contains("nameditem(\"solution\")") && lower.contains("redditstatic.com");
-    reddit_pow || SIGNALS.iter().any(|s| lower.contains(s))
+    reddit_pow || SIGNALS.iter().any(|s| lower.contains(s)) || reddit_captcha_wall(&lower)
+}
+
+/// Reddit's reCAPTCHA wall, served as HTTP 200 with the title "Reddit -
+/// Prove your humanity". Matched on the trimmed title text, so whitespace
+/// or attributes in the tag don't matter. `lower` is the lowercased body.
+fn reddit_captcha_wall(lower: &str) -> bool {
+    let Some(open) = lower.find("<title") else { return false };
+    let Some(gt) = lower[open..].find('>') else { return false };
+    let start = open + gt + 1;
+    let Some(end) = lower[start..].find("</title>") else { return false };
+    lower[start..start + end].split_whitespace().collect::<Vec<_>>().join(" ") == "reddit - prove your humanity"
 }
 
 fn record_strategy(host: Option<&str>, strategy: &str, needs_residential: bool, time_ms: u64) {
@@ -1583,6 +1598,9 @@ mod tests {
         let body = r#"<html><head><title>Reddit - Prove your humanity</title></head>
             <body><h1>Prove your humanity</h1><div class="g-recaptcha"></div></body></html>"#;
         assert!(is_js_required_shell(body));
+        let spaced = "<html><head><title data-x=\"1\">\n  Reddit - Prove your humanity\n</title></head></html>";
+        assert!(is_js_required_shell(spaced));
+        assert!(!is_js_required_shell("<title>How to prove your humanity on Reddit</title><p>article</p>"));
     }
 
     #[test]

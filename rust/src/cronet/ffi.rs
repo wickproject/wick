@@ -16,7 +16,7 @@ pub type Cronet_ClientContext = *mut c_void;
 pub type Cronet_String = *const c_char;
 
 pub const RESULT_SUCCESS: c_int = 0;
-pub const HTTP_CACHE_MODE_DISK: c_int = 3;
+pub const HTTP_CACHE_MODE_DISABLED: c_int = 0;
 
 // Callback function pointer types
 pub type ExecuteFunc = unsafe extern "C" fn(Cronet_ExecutorPtr, Cronet_RunnablePtr);

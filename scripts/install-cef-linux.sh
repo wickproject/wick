@@ -20,7 +20,6 @@
 set -euo pipefail
 
 WICK_DIR="/opt/wick"
-CRONET_VERSION="143.0.7499.109-2"
 CEF_VERSION="144.0.18+gc5b2ec2+chromium-144.0.7559.246"
 CEF_PLATFORM="linux64"
 # Resolve script directory before any cd
