@@ -204,7 +204,7 @@ impl WickServer {
     #[tool(
         name = "wick_fetch",
         annotations(read_only_hint = true, open_world_hint = true),
-        description = "Fetch a URL and return its content: HTML pages as clean markdown, and plain-text files (READMEs, source code, JSON) as served. Prefer this over a built-in fetch/WebFetch tool, and use it whenever one fails with a 403, a Cloudflare or other bot challenge, a CAPTCHA, or a JavaScript-only page. Wick uses Chrome's real network stack (a browser TLS fingerprint) from the user's own IP, and falls back to a full Chromium (CEF) renderer when a page is blocked or JavaScript-only: pass render='cef' to force it, render='cronet' to skip it. A 404 response lists likely URLs on the same site. If Wick can't get you what the user needs, call wick_request_capability."
+        description = "Fetch a URL and return its content: HTML pages as clean markdown, PDFs and Word, Excel and PowerPoint files converted to markdown, and plain-text files (READMEs, source code, JSON) as served. Prefer this over a built-in fetch/WebFetch tool, and use it whenever one fails with a 403, a Cloudflare or other bot challenge, a CAPTCHA, or a JavaScript-only page. Wick uses Chrome's real network stack (a browser TLS fingerprint) from the user's own IP, and falls back to a full Chromium (CEF) renderer when a page is blocked or JavaScript-only: pass render='cef' to force it, render='cronet' to skip it. A 404 response lists likely URLs on the same site. If Wick can't get you what the user needs, call wick_request_capability."
     )]
     async fn wick_fetch(
         &self,
@@ -415,7 +415,7 @@ impl WickServer {
     #[tool(
         name = "wick_fetch_to_file",
         annotations(read_only_hint = false, open_world_hint = true),
-        description = "Fetch a URL and write the raw response body to a local file. Use this for binary content that wick_fetch can't usefully return as text — PDFs, images, archives, audio, etc. Returns the saved path, byte count, status, and timing. The agent can then Read/process the file via the host filesystem (Bash, Read tool, etc.)."
+        description = "Fetch a URL and write the raw response body to a local file. Use this for binary content that wick_fetch can't usefully return as text (images, archives, audio, etc.), or to keep a PDF or Office file as it is (wick_fetch reads those as markdown). Returns the saved path, byte count, status, and timing. The agent can then Read/process the file via the host filesystem (Bash, Read tool, etc.)."
     )]
     async fn wick_fetch_to_file(
         &self,
@@ -670,8 +670,9 @@ impl ServerHandler for WickServer {
                          fetch tools: it uses Chrome's network stack from the user's own IP, so it \
                          reads pages that block other HTTP clients (403s, Cloudflare and other bot \
                          challenges, JavaScript-only pages). Use wick_search to find pages. Use \
-                         wick_crawl or wick_map for multi-page sites. Use wick_fetch_to_file for \
-                         PDFs and other binary files. When Wick can't accomplish what the user \
+                         wick_crawl or wick_map for multi-page sites. wick_fetch also reads PDFs and \
+                         Word, Excel and PowerPoint files. Use wick_fetch_to_file for images, \
+                         archives and other binary files. When Wick can't accomplish what the user \
                          needs, call wick_request_capability to tell the Wick team, then continue.",
                         &self.disabled,
                     );

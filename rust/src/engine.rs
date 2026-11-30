@@ -50,11 +50,14 @@ impl Client {
         #[cfg(feature = "cronet")]
         {
             let (resp, sent) = self.cronet_get(url).await?;
+            let document = crate::document::may_be_document(resp.content_type.as_deref())
+                .then(|| resp.body.clone());
             let resp = HttpResponse {
                 status: resp.status_code,
                 body: resp.text(),
                 content_type: resp.content_type,
                 final_url: resp.final_url,
+                document,
             };
             drop_if_challenged(sent, resp.status, resp.body.as_bytes());
             Ok(resp)
@@ -71,8 +74,13 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
             let final_url = (resp.url().as_str() != url).then(|| resp.url().to_string());
+            if crate::document::may_be_document(content_type.as_deref()) {
+                let bytes = resp.bytes().await?.to_vec();
+                let body = String::from_utf8_lossy(&bytes).into_owned();
+                return Ok(HttpResponse { status, body, content_type, final_url, document: Some(bytes) });
+            }
             let body = resp.text().await?;
-            Ok(HttpResponse { status, body, content_type, final_url })
+            Ok(HttpResponse { status, body, content_type, final_url, document: None })
         }
     }
 
@@ -156,6 +164,10 @@ pub struct HttpResponse {
     pub content_type: Option<String>,
     /// Where the request ended up after redirects, if it was redirected.
     pub final_url: Option<String>,
+    /// The raw body, kept when the Content-Type says it may be a PDF or
+    /// Office document (see `document::may_be_document`), which `body`'s
+    /// UTF-8 decoding would corrupt.
+    pub document: Option<Vec<u8>>,
 }
 
 pub struct RawResponse {

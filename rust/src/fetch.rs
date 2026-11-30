@@ -241,6 +241,26 @@ pub async fn fetch(
     // its cookies are kept for that host, which the retry reaches again.
     let challenge_url = resp.final_url.unwrap_or_else(|| url.to_string());
 
+    // A PDF or Office document: convert it instead of extracting HTML.
+    if (200..300).contains(&status) {
+        if let Some(bytes) = resp.document {
+            let final_url = url::Url::parse(&challenge_url).unwrap_or_else(|_| parsed.clone());
+            if let Some(kind) = crate::document::detect(content_type.as_deref(), &final_url, &bytes) {
+                let converted = crate::document::convert(kind, bytes, format).await;
+                let timing_ms = start.elapsed().as_millis() as u64;
+                analytics::report_fetch(FetchEvent {
+                    host, strategy: "cronet-document", escalated_from,
+                    ok: converted.is_ok(), status, timing_ms,
+                });
+                let converted = converted?;
+                return Ok(FetchResult {
+                    content: converted.content, title: converted.title,
+                    url: url.to_string(), status_code: status, timing_ms,
+                });
+            }
+        }
+    }
+
     // CAPTCHA detection → auto-solve (BYO CapSolver key) or user-in-the-loop.
     if (status == 403 || status == 503) && is_challenge(&body) {
         // 1. Auto-solve: if CAPSOLVER_API_KEY is set and the CAPTCHA's
@@ -1433,7 +1453,10 @@ fn is_block_status(status: u16) -> bool {
 /// viewer's HTML.
 fn is_data_path(u: &url::Url) -> bool {
     let path = u.path().to_ascii_lowercase();
-    [".json", ".rss", ".xml", ".atom", ".txt", ".csv"]
+    [
+        ".json", ".rss", ".xml", ".atom", ".txt", ".csv",
+        ".pdf", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt",
+    ]
         .iter()
         .any(|ext| path.ends_with(ext))
 }

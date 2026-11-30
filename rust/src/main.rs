@@ -6,6 +6,7 @@ mod cef;
 mod crawl;
 #[cfg(feature = "cronet")]
 mod cronet;
+mod document;
 mod download;
 mod engine;
 mod geo_proxy;
