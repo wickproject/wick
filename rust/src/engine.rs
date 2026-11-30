@@ -188,7 +188,7 @@ fn cookie_for_hop(url: &str, waf_token: Option<&str>) -> Option<String> {
     if let Some(t) = waf_token {
         parts.push(format!("aws-waf-token={t}"));
     }
-    if let Some(c) = u.host_str().and_then(crate::captcha::cookie_header) {
+    if let Some(c) = u.host_str().and_then(|h| crate::captcha::cookie_header(h, u.path())) {
         parts.push(c);
     }
     (!parts.is_empty()).then(|| parts.join("; "))
@@ -279,7 +279,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn captcha_cookies_reach_the_site_over_https_only() {
-        crate::captcha::store_cookie("httpbin.org", "datadome", "netcheck42");
+        crate::captcha::store_cookie("httpbin.org", "/", "datadome", "netcheck42");
         let client = super::Client::new(None).unwrap();
         let https = client.get("https://httpbin.org/headers").await.unwrap();
         assert!(https.body.contains("datadome=netcheck42"), "{}", https.body);

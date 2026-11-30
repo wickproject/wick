@@ -325,6 +325,14 @@ static void CEF_CALLBACK on_loading_state_change(
         // New navigation started (e.g., AWS WAF reload after challenge solve).
         // Reset state so content poller waits for the NEW page.
         g_nav_count++;
+        // A new document: replies to an earlier get_source (tagged with the
+        // old generation) are stale from this moment, even if the render
+        // loop is inside wick_source_fallback's wait and hasn't noticed the
+        // navigation yet. The new page gets its own pings and fallback.
+        g_render_gen++;
+        g_ping_sent_ms = 0;
+        g_fallback_tried = 0;
+        g_ping_strikes = 0;
         g_load_done = 0;
         g_source_done = 0;
     }
@@ -686,10 +694,6 @@ int main(int argc, char* argv[]) {
             last_nav = g_nav_count;
             post_load_ms = 0;
             poll_injected = 0;
-            g_ping_sent_ms = 0;
-            g_fallback_tried = 0;
-            g_render_gen++;
-            g_ping_strikes = 0;
             g_click_x = -1;
             g_clicked = 0;
             fprintf(stderr, "wick-renderer: navigation %d detected (challenge reload?)\n",
@@ -949,10 +953,6 @@ int main(int argc, char* argv[]) {
                 last_nav = g_nav_count;
                 post_load_ms = 0;
                 poll_injected = 0;
-                g_ping_sent_ms = 0;
-                g_fallback_tried = 0;
-                g_render_gen++;
-                g_ping_strikes = 0;
             }
 
             if (total_ms >= total_cap) {

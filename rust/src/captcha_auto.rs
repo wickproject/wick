@@ -206,7 +206,7 @@ async fn solve_with(api: &str, capsolver_key: &str, page_url: &str, captcha: &Ca
         parse_set_cookie(&cookie).ok_or_else(|| anyhow::anyhow!("CapSolver returned an unusable cookie"))?;
     // Kept for the page's exact host: the solver's Domain attribute isn't
     // trusted (it could name a public suffix such as `.com`).
-    crate::captcha::store_cookie(&host, &name, &value);
+    crate::captcha::store_cookie(&host, "/", &name, &value);
     Ok(())
 }
 
@@ -235,7 +235,9 @@ fn capsolver_proxy(proxy: &str) -> Option<String> {
     if !reachable {
         return None;
     }
-    let mut out = format!("{prefix}{host_str}:{}", u.port()?);
+    // port_or_known_default: an explicit :80 or :443 on an http(s) proxy
+    // reads as no port; SOCKS still needs one.
+    let mut out = format!("{prefix}{host_str}:{}", u.port_or_known_default()?);
     if !u.username().is_empty() {
         let dec = |s: &str| urlencoding::decode(s).map(|c| c.into_owned()).unwrap_or_else(|_| s.to_string());
         out.push_str(&format!(":{}:{}", dec(u.username()), dec(u.password().unwrap_or(""))));
@@ -396,6 +398,8 @@ mod tests {
     fn proxies_use_capsolvers_format_and_skip_unreachable_ones() {
         assert_eq!(capsolver_proxy("socks5://user:p%40ss@203.0.113.5:1080").as_deref(), Some("socks5:203.0.113.5:1080:user:p@ss"));
         assert_eq!(capsolver_proxy("http://proxy.example.com:8080").as_deref(), Some("proxy.example.com:8080"));
+        assert_eq!(capsolver_proxy("http://proxy.example.com:80").as_deref(), Some("proxy.example.com:80"));
+        assert_eq!(capsolver_proxy("https://proxy.example.com").as_deref(), Some("proxy.example.com:443"));
         assert_eq!(capsolver_proxy("socks5://localhost:1080"), None);
         assert_eq!(capsolver_proxy("socks5://127.0.0.1:1080"), None);
         assert_eq!(capsolver_proxy("socks5://192.168.1.10:1080"), None);
@@ -436,11 +440,11 @@ mod tests {
 
         // Kept for the exact host, despite the cookie's Domain=.dd-test.example.
         assert_eq!(
-            crate::captcha::cookie_header("www.dd-test.example").as_deref(),
+            crate::captcha::cookie_header("www.dd-test.example", "/").as_deref(),
             Some("datadome=mockvalue123")
         );
-        assert_eq!(crate::captcha::cookie_header("dd-test.example"), None);
-        assert_eq!(crate::captcha::cookie_header("other.example"), None);
+        assert_eq!(crate::captcha::cookie_header("dd-test.example", "/"), None);
+        assert_eq!(crate::captcha::cookie_header("other.example", "/"), None);
     }
 
     #[tokio::test]

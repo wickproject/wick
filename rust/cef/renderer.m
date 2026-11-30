@@ -368,6 +368,14 @@ static void CEF_CALLBACK on_loading_state_change(
     (void)self; (void)canGoBack; (void)canGoForward;
     if (isLoading && browser) {
         g_nav_count++;
+        // A new document: replies to an earlier get_source (tagged with the
+        // old generation) are stale from this moment, even if the render
+        // loop is inside wick_source_fallback's wait and hasn't noticed the
+        // navigation yet. The new page gets its own pings and fallback.
+        g_render_gen++;
+        g_ping_sent_ms = 0;
+        g_fallback_tried = 0;
+        g_ping_strikes = 0;
         g_load_done = 0;
         g_source_done = 0;
     }
@@ -527,10 +535,6 @@ static void render_url_smart(const char* url) {
             last_nav = g_nav_count;
             post_load_ms = 0;
             poll_injected = 0;
-            g_ping_sent_ms = 0;
-            g_fallback_tried = 0;
-            g_render_gen++;
-            g_ping_strikes = 0;
         }
         if (total_ms >= total_cap) {
             // Absolute timeout — force dump whatever is in the DOM
