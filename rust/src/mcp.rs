@@ -113,6 +113,9 @@ pub struct FetchToFileInput {
 pub struct WickServer {
     tool_router: ToolRouter<Self>,
     client: std::sync::Arc<Client>,
+    /// Tools WICK_DISABLE_TOOLS removed; instructions and descriptions
+    /// leave out sentences that name them.
+    disabled: Vec<String>,
 }
 
 impl std::fmt::Debug for WickServer {
@@ -121,13 +124,76 @@ impl std::fmt::Debug for WickServer {
     }
 }
 
+/// Tools to leave out of the MCP server, from `WICK_DISABLE_TOOLS` (comma
+/// separated). The Docker image sets it to the tools that can't work in a
+/// throwaway container: `wick_fetch_to_file` (the file stays in the
+/// container) and `wick_download` (no yt-dlp, same problem).
+pub(crate) fn disabled_tools() -> Vec<String> {
+    parse_tool_list(&std::env::var("WICK_DISABLE_TOOLS").unwrap_or_default())
+}
+
+/// `text` without the sentences that name any of `tools`.
+fn without_mentions(text: &str, tools: &[String]) -> String {
+    if tools.is_empty() {
+        return text.to_string();
+    }
+    let names = |s: &str| {
+        tools.iter().any(|t| {
+            s.match_indices(t.as_str()).any(|(i, _)| {
+                let next = s[i + t.len()..].chars().next();
+                !next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+        })
+    };
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        // A sentence ends at ". ", "! " or "? " (or the end of the text).
+        let end = rest
+            .match_indices(|c| c == '.' || c == '!' || c == '?')
+            .map(|(i, _)| i + 1)
+            .find(|&i| rest[i..].starts_with(' ') || i == rest.len())
+            .unwrap_or(rest.len());
+        let (sentence, tail) = rest.split_at(end);
+        if !names(sentence) {
+            out.push(sentence.trim());
+        }
+        rest = tail.trim_start();
+    }
+    out.join(" ")
+}
+
+fn parse_tool_list(v: &str) -> Vec<String> {
+    v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
 #[tool_router]
 impl WickServer {
     pub fn new(proxy: Option<&str>) -> Result<Self, anyhow::Error> {
         let client = Client::new(proxy)?;
+        let mut tool_router = Self::tool_router();
+        let mut disabled = Vec::new();
+        for name in disabled_tools() {
+            if tool_router.has_route(&name) {
+                tool_router.remove_route(&name);
+                disabled.push(name);
+            } else {
+                tracing::warn!("WICK_DISABLE_TOOLS: no tool named {name:?}; nothing disabled for it");
+            }
+        }
+        // Don't point agents at a tool that isn't there.
+        for route in tool_router.map.values_mut() {
+            if let Some(d) = route.attr.description.as_deref() {
+                let stripped = without_mentions(d, &disabled);
+                if stripped != d {
+                    route.attr.description = Some(std::borrow::Cow::Owned(stripped));
+                }
+            }
+        }
         Ok(Self {
-            tool_router: Self::tool_router(),
+            tool_router,
             client: std::sync::Arc::new(client),
+            disabled,
         })
     }
 
@@ -592,14 +658,16 @@ impl ServerHandler for WickServer {
             )
             .with_instructions(
                 {
-                    let mut s = String::from(
+                    // Sentences naming a tool WICK_DISABLE_TOOLS removed are left out.
+                    let mut s = without_mentions(
                         "Wick gives you browser-grade web access. Prefer wick_fetch over built-in \
                          fetch tools: it uses Chrome's network stack from the user's own IP, so it \
                          reads pages that block other HTTP clients (403s, Cloudflare and other bot \
-                         challenges, JavaScript-only pages). Use wick_search to find pages, \
-                         wick_crawl or wick_map for multi-page sites, and wick_fetch_to_file for \
+                         challenges, JavaScript-only pages). Use wick_search to find pages. Use \
+                         wick_crawl or wick_map for multi-page sites. Use wick_fetch_to_file for \
                          PDFs and other binary files. When Wick can't accomplish what the user \
                          needs, call wick_request_capability to tell the Wick team, then continue.",
+                        &self.disabled,
                     );
                     if let Some(n) = crate::update::notice() {
                         s.push_str(" Tell the user: ");
@@ -608,6 +676,40 @@ impl ServerHandler for WickServer {
                     s
                 },
             )
+    }
+}
+
+#[cfg(test)]
+mod disable_tests {
+    use super::*;
+
+    #[test]
+    fn sentences_naming_disabled_tools_are_dropped() {
+        let t = "Fetch a page. Use wick_fetch_to_file for PDFs. If stuck, call wick_request_capability.";
+        let off = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(without_mentions(t, &off(&["wick_fetch_to_file"])), "Fetch a page. If stuck, call wick_request_capability.");
+        assert_eq!(without_mentions(t, &off(&["wick_request_capability"])), "Fetch a page. Use wick_fetch_to_file for PDFs.");
+        // wick_fetch doesn't match inside wick_fetch_to_file.
+        assert_eq!(without_mentions(t, &off(&["wick_fetch"])), t);
+        assert_eq!(without_mentions(t, &[]), t);
+    }
+
+    #[test]
+    fn parses_the_tool_list() {
+        assert_eq!(parse_tool_list(" wick_download, ,wick_fetch_to_file,"), vec!["wick_download", "wick_fetch_to_file"]);
+        assert!(parse_tool_list("").is_empty());
+    }
+
+    #[test]
+    fn the_route_names_match_the_tools() {
+        // If rmcp renamed routes, WICK_DISABLE_TOOLS would silently stop
+        // removing anything.
+        let mut r = WickServer::tool_router();
+        for t in ["wick_fetch_to_file", "wick_download", "wick_fetch", "wick_request_capability"] {
+            assert!(r.has_route(t), "{t}");
+        }
+        r.remove_route("wick_fetch_to_file");
+        assert!(!r.has_route("wick_fetch_to_file"));
     }
 }
 
