@@ -77,7 +77,7 @@ A 404 lists likely URLs on the same site.
 
 ### `wick_fetch_to_file`
 
-Save the raw response (PDFs, images, archives) to a local file. Creates missing parent directories, and overwrites an existing file.
+Save the raw response (PDFs, images, archives) to a local file. Creates missing parent directories, and overwrites an existing file. Not in the Docker image (see below).
 
 ```
 wick fetch --format raw https://example.com/paper.pdf > paper.pdf
@@ -126,7 +126,7 @@ wick search "rust async runtime"
 
 ### `wick_download`
 
-Download video and audio from Reddit, YouTube, Twitter, and 1000+ other sites. Powered by yt-dlp.
+Download video and audio from Reddit, YouTube, Twitter, and 1000+ other sites. Powered by yt-dlp. Not in the Docker image (see below).
 
 ```
 wick download "https://v.redd.it/4uofpbxa97rg1" -o ./archive
@@ -139,6 +139,15 @@ Clear cookies and session data to start fresh (`action: "clear"`).
 ### `wick_request_capability`
 
 Lets an agent tell the Wick team about something it needed and Wick couldn't do. Before sending, URLs are reduced to their hostname, and emails, long numbers and key-like strings are removed (best effort). Requests are kept for 30 days.
+
+## Docker
+
+```bash
+docker build -t wick .
+docker run -i --rm wick            # MCP over stdin/stdout
+```
+
+The image installs the release named in the `Dockerfile` (`--build-arg WICK_VERSION=latest` for the newest) and fetches with Chrome's network stack only, without the Chromium renderer. A container is thrown away after use, so `WICK_DISABLE_TOOLS=wick_fetch_to_file,wick_download` leaves out the tools that write files for you (and `wick_download` needs yt-dlp, which the image doesn't have). With a volume mounted, `-e WICK_DISABLE_TOOLS=wick_download` keeps `wick_fetch_to_file`. `WICK_DISABLE_TOOLS` takes any comma-separated tool names, in the MCP server and the HTTP API. Telemetry is on unless `-e WICK_TELEMETRY=0`.
 
 ## HTTP API
 

@@ -326,11 +326,16 @@ pub async fn serve(port: u16, proxy: Option<&str>) -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/v1/fetch", axum::routing::get(handle_fetch))
-        .route("/v1/fetch/file", axum::routing::post(handle_fetch_to_file))
         .route("/v1/crawl", axum::routing::get(handle_crawl))
         .route("/v1/map", axum::routing::get(handle_map))
         .route("/v1/search", axum::routing::get(handle_search))
         .route("/health", axum::routing::get(handle_health))
+        // WICK_DISABLE_TOOLS covers the API's file endpoint too.
+        .merge(if crate::mcp::disabled_tools().iter().any(|t| t == "wick_fetch_to_file") {
+            Router::new()
+        } else {
+            Router::new().route("/v1/fetch/file", axum::routing::post(handle_fetch_to_file))
+        })
         .layer(CorsLayer::permissive())
         .with_state(state);
 

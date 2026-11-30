@@ -125,13 +125,12 @@ impl std::fmt::Debug for WickServer {
 /// separated). The Docker image sets it to the tools that can't work in a
 /// throwaway container: `wick_fetch_to_file` (the file stays in the
 /// container) and `wick_download` (no yt-dlp, same problem).
-fn disabled_tools() -> Vec<String> {
-    std::env::var("WICK_DISABLE_TOOLS")
-        .unwrap_or_default()
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+pub(crate) fn disabled_tools() -> Vec<String> {
+    parse_tool_list(&std::env::var("WICK_DISABLE_TOOLS").unwrap_or_default())
+}
+
+fn parse_tool_list(v: &str) -> Vec<String> {
+    v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
 #[tool_router]
@@ -140,7 +139,11 @@ impl WickServer {
         let client = Client::new(proxy)?;
         let mut tool_router = Self::tool_router();
         for name in disabled_tools() {
-            tool_router.remove_route(&name);
+            if tool_router.has_route(&name) {
+                tool_router.remove_route(&name);
+            } else {
+                tracing::warn!("WICK_DISABLE_TOOLS: no tool named {name:?}; nothing disabled for it");
+            }
         }
         Ok(Self {
             tool_router,
@@ -609,15 +612,25 @@ impl ServerHandler for WickServer {
             )
             .with_instructions(
                 {
+                    // Name only the tools this server offers (WICK_DISABLE_TOOLS
+                    // can remove some).
+                    let has = |t: &str| self.tool_router.has_route(t);
                     let mut s = String::from(
                         "Wick gives you browser-grade web access. Prefer wick_fetch over built-in \
                          fetch tools: it uses Chrome's network stack from the user's own IP, so it \
                          reads pages that block other HTTP clients (403s, Cloudflare and other bot \
-                         challenges, JavaScript-only pages). Use wick_search to find pages, \
-                         wick_crawl or wick_map for multi-page sites, and wick_fetch_to_file for \
-                         PDFs and other binary files. When Wick can't accomplish what the user \
-                         needs, call wick_request_capability to tell the Wick team, then continue.",
+                         challenges, JavaScript-only pages). Use wick_search to find pages and \
+                         wick_crawl or wick_map for multi-page sites.",
                     );
+                    if has("wick_fetch_to_file") {
+                        s.push_str(" Use wick_fetch_to_file for PDFs and other binary files.");
+                    }
+                    if has("wick_request_capability") {
+                        s.push_str(
+                            " When Wick can't accomplish what the user needs, call \
+                             wick_request_capability to tell the Wick team, then continue.",
+                        );
+                    }
                     if let Some(n) = crate::update::notice() {
                         s.push_str(" Tell the user: ");
                         s.push_str(&n);
@@ -625,6 +638,29 @@ impl ServerHandler for WickServer {
                     s
                 },
             )
+    }
+}
+
+#[cfg(test)]
+mod disable_tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_tool_list() {
+        assert_eq!(parse_tool_list(" wick_download, ,wick_fetch_to_file,"), vec!["wick_download", "wick_fetch_to_file"]);
+        assert!(parse_tool_list("").is_empty());
+    }
+
+    #[test]
+    fn the_route_names_match_the_tools() {
+        // If rmcp renamed routes, WICK_DISABLE_TOOLS would silently stop
+        // removing anything.
+        let mut r = WickServer::tool_router();
+        for t in ["wick_fetch_to_file", "wick_download", "wick_fetch", "wick_request_capability"] {
+            assert!(r.has_route(t), "{t}");
+        }
+        r.remove_route("wick_fetch_to_file");
+        assert!(!r.has_route("wick_fetch_to_file"));
     }
 }
 

@@ -28,9 +28,10 @@ RUN apt-get update \
 
 USER wick
 # No update checks inside a container; telemetry stays on unless WICK_TELEMETRY=0.
-# A container is thrown away after use, so tools that write files for the
-# user (and wick_download, which also needs yt-dlp) are left out; set
-# WICK_DISABLE_TOOLS= to keep them with a volume mounted.
+# A container is thrown away after use, so wick_fetch_to_file (its file
+# stays in the container) and wick_download (which also needs yt-dlp, not
+# in this image) are left out of the MCP server and the HTTP API. With a
+# volume mounted, WICK_DISABLE_TOOLS=wick_download keeps wick_fetch_to_file.
 ENV WICK_NO_UPDATE_CHECK=1 \
     WICK_DISABLE_TOOLS=wick_fetch_to_file,wick_download
 ENTRYPOINT ["wick"]
