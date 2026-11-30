@@ -94,7 +94,10 @@ impl Client {
             if let Some(c) = cookie.as_deref() {
                 headers.push(("Cookie", c));
             }
-            let mut resp = self.engine.get_pinned(&url, &headers, host.as_deref()).await?;
+            // With CAPTCHA cookies for this host, which are path-scoped,
+            // stop at every redirect so each hop gets its own selection.
+            let path_scoped = host.as_deref().is_some_and(crate::captcha::has_cookies);
+            let mut resp = self.engine.get_pinned(&url, &headers, host.as_deref(), path_scoped).await?;
             match resp.stopped_redirect.take() {
                 Some(loc) => {
                     redirected = true;
@@ -285,5 +288,10 @@ mod tests {
         assert!(https.body.contains("datadome=netcheck42"), "{}", https.body);
         let http = client.get("http://httpbin.org/headers").await.unwrap();
         assert!(!http.body.contains("netcheck42"), "{}", http.body);
+        // A path-scoped cookie is chosen per hop: /redirect-to has no match,
+        // the /headers it redirects to does.
+        crate::captcha::store_cookie("httpbin.org", "/headers", "scoped", "pathcheck7");
+        let r = client.get("https://httpbin.org/redirect-to?url=%2Fheaders").await.unwrap();
+        assert!(r.body.contains("scoped=pathcheck7"), "{}", r.body);
     }
 }

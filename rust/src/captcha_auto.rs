@@ -227,9 +227,15 @@ fn capsolver_proxy(proxy: &str) -> Option<String> {
         Ok(std::net::IpAddr::V4(ip)) => {
             !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified())
         }
-        Ok(std::net::IpAddr::V6(ip)) => {
-            !(ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00)
-        }
+        Ok(std::net::IpAddr::V6(ip)) => match ip.to_ipv4_mapped() {
+            Some(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()),
+            // Unique local (fc00::/7) and link-local (fe80::/10) aren't
+            // reachable from CapSolver's servers either.
+            None => !(ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80),
+        },
         Err(_) => !host_str.eq_ignore_ascii_case("localhost") && !host_str.ends_with(".local"),
     };
     if !reachable {
@@ -404,6 +410,9 @@ mod tests {
         assert_eq!(capsolver_proxy("socks5://127.0.0.1:1080"), None);
         assert_eq!(capsolver_proxy("socks5://192.168.1.10:1080"), None);
         assert_eq!(capsolver_proxy("socks5://[::1]:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://[fe80::1]:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://[::ffff:192.168.1.10]:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://[2001:db8::5]:1080").as_deref(), Some("socks5:2001:db8::5:1080"));
         assert_eq!(capsolver_proxy("socks5://proxy.example.com"), None);
         assert_eq!(capsolver_proxy(""), None);
     }

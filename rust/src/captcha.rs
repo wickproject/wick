@@ -60,6 +60,12 @@ pub fn store_cookie(host: &str, path: &str, name: &str, value: &str) {
     cookies.push(Cookie { name: name.to_string(), value: value.to_string(), domain, path });
 }
 
+/// Whether any CAPTCHA cookie is kept for `host`.
+pub fn has_cookies(host: &str) -> bool {
+    let jar = COOKIE_JAR.lock().unwrap_or_else(|p| p.into_inner());
+    jar.get(&host.to_ascii_lowercase()).is_some_and(|c| !c.is_empty())
+}
+
 /// RFC 6265 path-match: `/shop` covers `/shop` and `/shop/cart`, not
 /// `/shopping`.
 fn path_matches(cookie_path: &str, request_path: &str) -> bool {
