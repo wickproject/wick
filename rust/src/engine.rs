@@ -57,15 +57,11 @@ impl Client {
             drop_if_challenged(sent, resp.status, resp.body.as_bytes());
             Ok(resp)
         }
+        // Without Cronet (reqwest follows redirects itself), AWS WAF tokens
+        // aren't sent: picking one per redirect hop needs `cronet_get`.
         #[cfg(not(feature = "cronet"))]
         {
-            // reqwest drops the Cookie header on a redirect to another host.
-            let sent = https_token(url);
-            let mut req = self.inner.get(url);
-            if let Some((_, t)) = &sent {
-                req = req.header(reqwest::header::COOKIE, format!("aws-waf-token={t}"));
-            }
-            let resp = req.send().await?;
+            let resp = self.inner.get(url).send().await?;
             let status = resp.status().as_u16();
             let content_type = resp
                 .headers()
@@ -73,7 +69,6 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
             let body = resp.text().await?;
-            drop_if_challenged(sent, status, body.as_bytes());
             Ok(HttpResponse { status, body, content_type })
         }
     }
@@ -87,7 +82,9 @@ impl Client {
     async fn cronet_get(&self, url: &str) -> Result<(cronet::Response, Option<(String, String)>)> {
         let mut url = url.to_string();
         let mut redirected = false;
-        for _ in 0..10 {
+        // Chrome's limit, which Cronet applied before wick followed
+        // cross-origin redirects itself.
+        for _ in 0..20 {
             let host = url_host(&url);
             let sent = https_token(&url);
             let mut headers: Vec<(&str, &str)> = chrome_header_pairs();
@@ -109,7 +106,7 @@ impl Client {
                 }
             }
         }
-        anyhow::bail!("too many redirects")
+        anyhow::bail!("too many redirects [ERR_TOO_MANY_REDIRECTS]")
     }
 
     /// Same as `get`, but returns the raw response bytes without any
@@ -134,19 +131,13 @@ impl Client {
         }
         #[cfg(not(feature = "cronet"))]
         {
-            let sent = https_token(url);
-            let mut req = self.inner.get(url);
-            if let Some((_, t)) = &sent {
-                req = req.header(reqwest::header::COOKIE, format!("aws-waf-token={t}"));
-            }
-            let resp = req.send().await?;
+            let resp = self.inner.get(url).send().await?;
             let status = resp.status().as_u16();
             let final_url = url::Url::parse(url)
                 .ok()
                 .filter(|requested| requested != resp.url())
                 .map(|_| resp.url().to_string());
             let body = resp.bytes().await?.to_vec();
-            drop_if_challenged(sent, status, &body);
             Ok(RawResponse { status, body, final_url })
         }
     }
@@ -169,6 +160,7 @@ pub struct RawResponse {
 
 /// The (host, AWS WAF token) to send with a request for `url`: only over
 /// https, as a browser would send the Secure cookie.
+#[cfg(feature = "cronet")]
 fn https_token(url: &str) -> Option<(String, String)> {
     let u = url::Url::parse(url).ok()?;
     if u.scheme() != "https" {
@@ -182,9 +174,10 @@ fn https_token(url: &str) -> Option<(String, String)> {
 /// The site challenged a request that carried its token: the token
 /// expired. Drop it (off the async worker: it takes a file lock) so the
 /// caller's escalation to CEF earns a new one.
+#[cfg(feature = "cronet")]
 fn drop_if_challenged(sent: Option<(String, String)>, status: u16, body: &[u8]) {
     let Some((host, token)) = sent else { return };
-    if crate::waf_token::is_challenge(status, &String::from_utf8_lossy(body)) {
+    if crate::waf_token::is_challenge(status, body) {
         let forget = move || crate::waf_token::forget(&host, &token);
         match tokio::runtime::Handle::try_current() {
             Ok(h) => {

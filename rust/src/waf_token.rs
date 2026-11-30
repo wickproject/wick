@@ -12,13 +12,16 @@
 //! the page it ended on to its DOM dump as
 //! `<!--wick-aws-waf-token:TOKEN@HOST-->`; `cef.rs` strips it and calls
 //! [`take_from_render`]. `engine.rs` sends the cookie on Cronet requests to
-//! that exact host, and calls [`forget`] when the site challenges anyway.
+//! that exact host, over https only, and calls [`forget`] when the site
+//! challenges anyway. Builds without Cronet don't send tokens.
 //!
 //! The tokens live in one file shared by every wick process (an MCP server,
 //! the CLI), read and written under a lock so none overwrites another's.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const TRAILER_START: &str = "<!--wick-aws-waf-token:";
 
@@ -60,8 +63,27 @@ fn valid_host(host: &str) -> bool {
 /// site without AWS WAF) is left as it is.
 pub(crate) fn take_from_render(html: &mut String, requested_host: &str) {
     if let Some((host, token)) = parse_trailer(html, requested_host) {
-        store(&host, &token);
+        if store(&host, &token) {
+            EARNED
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(key(requested_host), Instant::now());
+        }
     }
+}
+
+/// Hosts whose render just saved a token (under the host the page ended
+/// on), for [`render_earned_token`].
+static EARNED: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Whether a render requested for `host` saved a token in the last
+/// minute. A fetch that escalated past an AWS WAF challenge uses it to
+/// decide whether Cronet can get the next page.
+pub(crate) fn render_earned_token(host: &str) -> bool {
+    let mut earned = EARNED.lock().unwrap_or_else(|p| p.into_inner());
+    earned.retain(|_, t| t.elapsed() < Duration::from_secs(60));
+    earned.remove(&key(host)).is_some()
 }
 
 /// Strip the trailer from `html` and return the (host, token) it names, if
@@ -81,21 +103,36 @@ fn parse_trailer(html: &mut String, requested_host: &str) -> Option<(String, Str
     (valid_token(token) && valid_host(host)).then(|| (host.to_string(), token.to_string()))
 }
 
-fn store(host: &str, token: &str) {
+/// Save `token` for `host`. Returns whether it is saved (false without a
+/// real HOME, or if the file can't be written).
+fn store(host: &str, token: &str) -> bool {
+    let mut saved = false;
     with_tokens(|map| {
         let k = key(host);
+        saved = true;
         if map.get(&k).is_some_and(|e| e.token == token) {
             return false;
         }
         map.insert(k, Entry { token: token.to_string(), saved_at: now() });
         true
     });
+    saved && token_for(host).as_deref() == Some(token)
 }
+
+/// The last read of the token file, reused while its mtime is unchanged:
+/// `token_for` runs on every https request.
+static CACHE: std::sync::LazyLock<Mutex<Option<(SystemTime, HashMap<String, Entry>)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(None));
 
 /// The live token for `host`, if there is one.
 pub(crate) fn token_for(host: &str) -> Option<String> {
-    let map = read(&path()?);
-    let e = map.get(&key(host))?;
+    let p = path()?;
+    let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?;
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.as_ref().is_none_or(|(t, _)| *t != mtime) {
+        *cache = Some((mtime, read(&p)));
+    }
+    let e = cache.as_ref()?.1.get(&key(host))?;
     (valid_token(&e.token) && now().saturating_sub(e.saved_at) < MAX_AGE_SECS).then(|| e.token.clone())
 }
 
@@ -126,10 +163,13 @@ pub(crate) fn clear() {
 /// True if a response is an AWS WAF challenge: the challenge status (202,
 /// or 405 for its CAPTCHA) and the challenge script. Ordinary pages can
 /// load AWS WAF's SDK too, so the script alone isn't enough.
-pub(crate) fn is_challenge(status: u16, body: &str) -> bool {
+pub(crate) fn is_challenge(status: u16, body: &[u8]) -> bool {
+    fn has(body: &[u8], needle: &[u8]) -> bool {
+        body.windows(needle.len()).any(|w| w == needle)
+    }
     matches!(status, 202 | 405)
         && body.len() < 200_000
-        && (body.contains("AwsWafIntegration") || body.contains(".token.awswaf.com/"))
+        && (has(body, b"AwsWafIntegration") || has(body, b".token.awswaf.com/"))
 }
 
 /// Only under a real HOME: the /tmp fallback is shared between users.
@@ -255,10 +295,10 @@ mod tests {
     #[test]
     fn detects_only_the_challenge() {
         let page = r#"<script src="https://x.token.awswaf.com/x/challenge.js"></script>"#;
-        assert!(is_challenge(202, page));
-        assert!(is_challenge(405, "AwsWafIntegration.getToken()"));
+        assert!(is_challenge(202, page.as_bytes()));
+        assert!(is_challenge(405, b"AwsWafIntegration.getToken()"));
         // A normal page that loads the AWS WAF SDK.
-        assert!(!is_challenge(200, page));
-        assert!(!is_challenge(202, "<html>IMDb Top 250</html>"));
+        assert!(!is_challenge(200, page.as_bytes()));
+        assert!(!is_challenge(202, b"<html>IMDb Top 250</html>"));
     }
 }

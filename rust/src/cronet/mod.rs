@@ -177,8 +177,9 @@ pub struct Response {
     pub final_url: Option<String>,
     /// The final response's Content-Type header, if it sent one.
     pub content_type: Option<String>,
-    /// For `get_pinned`: the off-host location a redirect pointed to, which
-    /// wasn't followed. The response is otherwise empty.
+    /// For `get_pinned`: where a redirect off the request's origin (scheme
+    /// or host) pointed, which wasn't followed. The response is otherwise
+    /// empty.
     pub stopped_redirect: Option<String>,
 }
 

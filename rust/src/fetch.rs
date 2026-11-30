@@ -491,11 +491,18 @@ pub async fn fetch(
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            // Cronet got an AWS WAF challenge. The render that solved it left
-            // a token (saved under the host the page ended on, which may
+            // Cronet got an AWS WAF challenge and the render that solved it
+            // saved a token (under the host the page ended on, which may
             // differ after a redirect), with which Cronet gets the next
             // page: keep the host on Cronet.
-            let next = if crate::waf_token::is_challenge(status, &body) { "cronet" } else { "cef" };
+            let next = if cfg!(feature = "cronet")
+                && crate::waf_token::is_challenge(status, body.as_bytes())
+                && crate::waf_token::render_earned_token(host)
+            {
+                "cronet"
+            } else {
+                "cef"
+            };
             record_strategy(cache_host, next, false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-js-shell",
