@@ -167,9 +167,14 @@ pub async fn fetch(
             );
         }
     }
+    // Data files skip a CEF-first rule (Chromium would turn them into its
+    // viewer's HTML), unless the host needs the residential exit, which only
+    // CEF uses. They also don't update the host's cached strategy, which is
+    // about its pages.
+    let data_path = is_data_path(&parsed);
     let cef_first = render == RenderMode::Cef
         || (render == RenderMode::Auto
-            && !is_data_path(&parsed)
+            && !(data_path && !use_residential)
             && should_use_cef_first(
                 rule.as_ref().map(|r| r.render.as_str()),
                 cached.as_ref().map(|s| s.strategy.as_str()),
@@ -459,7 +464,9 @@ pub async fn fetch(
     // newlines and gets every `#`, `*` and `_` backslash-escaped.
     if is_plain_text(content_type.as_deref()) {
         let timing_ms = start.elapsed().as_millis() as u64;
-        site_cache::record(host, "cronet", false, timing_ms);
+        if !data_path {
+            site_cache::record(host, "cronet", false, timing_ms);
+        }
         analytics::report_fetch(FetchEvent {
             host, strategy: "cronet", escalated_from,
             ok: true, status, timing_ms,
@@ -519,8 +526,7 @@ pub async fn fetch(
     } else if js_shell && render != RenderMode::Cronet {
         content.push_str(
             "\n\n---\n*Note: this page returned a JavaScript-only shell or a bot \
-             challenge, and rendering it in Chromium (CEF) failed. Retry with \
-             render='cef'.*\n",
+             challenge, and Wick couldn't render it in Chromium (CEF) this time.*\n",
         );
     } else if js_shell {
         content.push_str(
@@ -532,7 +538,7 @@ pub async fn fetch(
     let timing_ms = start.elapsed().as_millis() as u64;
     // A shell isn't the page: don't teach the cache that Cronet works here,
     // and don't count it as a success.
-    if !js_shell {
+    if !js_shell && !data_path {
         site_cache::record(host, "cronet", false, timing_ms);
     }
     analytics::report_fetch(FetchEvent {
@@ -1339,9 +1345,9 @@ fn is_js_required_shell(body: &str) -> bool {
         "we need to verify that you’re not a robot",     // AWS WAF (curly apostrophe)
     ];
     // Reddit's proof-of-work page: a script fills a "solution" field and
-    // submits the form. The title check keeps other pages that read a form
-    // field of that name from matching.
-    let reddit_pow = lower.contains("nameditem(\"solution\")") && lower.contains("<title>reddit</title>");
+    // submits the form. Requiring Reddit's static-asset host keeps other
+    // pages that read a form field of that name from matching.
+    let reddit_pow = lower.contains("nameditem(\"solution\")") && lower.contains("redditstatic.com");
     reddit_pow || SIGNALS.iter().any(|s| lower.contains(s))
 }
 
@@ -1519,7 +1525,10 @@ mod tests {
 
     #[test]
     fn js_shell_detects_reddit_proof_of_work() {
-        let body = r#"<title>Reddit</title><script>document.addEventListener("DOMContentLoaded",
+        let body = r#"<link href="https://www.redditstatic.com/shreddit/assets/favicon/64x64.png" rel="icon">
+            <title>
+              Reddit
+            </title><script>document.addEventListener("DOMContentLoaded",
             async function(){var e=document.forms[0];e.elements.namedItem("solution").value=n,
             e.requestSubmit()},{once:!0});</script><main><div class='logo'></div></main>"#;
         assert!(is_js_required_shell(body));
