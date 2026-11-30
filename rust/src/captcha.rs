@@ -35,7 +35,7 @@ pub fn get_cookies(host: &str) -> Vec<Cookie> {
 /// characters, so a solver response can't inject other headers.
 pub fn store_cookie(host: &str, path: &str, name: &str, value: &str) {
     // RFC 6265: a name is a token, a value is cookie-octets (printable
-    // ASCII except space, `"`, `,`, `;` and `\`).
+    // ASCII except space, `"`, `,`, `;` and `\`, and may be empty).
     let token = |b: u8| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b);
     let octet = |b: u8| b.is_ascii_graphic() && !b"\",;\\".contains(&b);
     // aws-waf-token lives in waf_token's store; sending it from here too
@@ -43,21 +43,11 @@ pub fn store_cookie(host: &str, path: &str, name: &str, value: &str) {
     if name == "aws-waf-token" {
         return;
     }
-    // An empty value is how a site deletes a cookie: drop the stored one.
-    if value.is_empty() {
-        let path = if path.starts_with('/') { path } else { "/" };
-        let mut jar = COOKIE_JAR.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(cookies) = jar.get_mut(&host.trim_start_matches('.').to_ascii_lowercase()) {
-            cookies.retain(|c| !(c.name == name && c.path == path));
-        }
-        return;
-    }
     let domain = host.trim_start_matches('.').to_ascii_lowercase();
     let host_ok = !domain.is_empty() && domain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
     if !host_ok
         || name.is_empty()
         || !name.bytes().all(token)
-        || value.is_empty()
         || value.len() > 8192
         || !value.bytes().all(octet)
     {
@@ -98,10 +88,10 @@ pub fn cookie_header(host: &str, path: &str) -> Option<String> {
         return None;
     }
     // Solver output is external: skip anything that could break the header.
-    let ok = |s: &str| !s.is_empty() && !s.bytes().any(|b| b.is_ascii_control() || b == b';' || b == b' ');
+    let ok = |s: &str| !s.bytes().any(|b| b.is_ascii_control() || b == b';' || b == b' ');
     let pairs: Vec<String> = cookies
         .iter()
-        .filter(|c| ok(&c.name) && ok(&c.value) && !c.name.contains('='))
+        .filter(|c| !c.name.is_empty() && ok(&c.name) && ok(&c.value) && !c.name.contains('='))
         .map(|c| format!("{}={}", c.name, c.value))
         .collect();
     (!pairs.is_empty()).then(|| pairs.join("; "))
@@ -206,10 +196,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_value_deletes_the_cookie() {
-        store_cookie("del-test.example", "/", "sid", "old");
-        store_cookie("del-test.example", "/", "sid", "");
-        assert_eq!(cookie_header("del-test.example", "/"), None);
+    fn an_empty_value_is_a_real_cookie() {
+        // RFC 6265 allows it; the solver only hands over live cookies.
+        store_cookie("empty-test.example", "/", "flag", "");
+        assert_eq!(cookie_header("empty-test.example", "/").as_deref(), Some("flag="));
+        store_cookie("empty-test.example", "/", "flag", "1");
+        assert_eq!(cookie_header("empty-test.example", "/").as_deref(), Some("flag=1"));
     }
 
     #[test]
