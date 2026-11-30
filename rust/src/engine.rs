@@ -90,7 +90,7 @@ impl Client {
         for _ in 0..=20 {
             let host = url_host(&url);
             let sent = https_token(&url);
-            let https = url.starts_with("https:");
+            let https = url::Url::parse(&url).is_ok_and(|u| u.scheme() == "https");
             let mut headers: Vec<(&str, &str)> = chrome_header_pairs_for(https);
             let cookie = cookie_for_hop(&url, sent.as_ref().map(|(_, t)| t.as_str()));
             if let Some(c) = cookie.as_deref() {
@@ -254,7 +254,9 @@ fn chrome_header_pairs_for(https: bool) -> Vec<(&'static str, &'static str)> {
     }
     h.push(("Upgrade-Insecure-Requests", "1"));
     h.push(("User-Agent", user_agent()));
-    h.push(("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"));
+    // Chrome also offers application/signed-exchange, which Wick can't
+    // decode, so it's left out.
+    h.push(("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"));
     if https {
         h.push(("Sec-Fetch-Site", "none"));
         h.push(("Sec-Fetch-Mode", "navigate"));

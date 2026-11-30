@@ -494,12 +494,7 @@ pub async fn fetch(
     // second auto-escalation trigger alongside 403/503.
     let js_shell = is_js_required_shell(&body);
     if escalated_from.is_none() && js_shell {
-        // A render that lands on Reddit's reCAPTCHA wall again didn't get
-        // past it (CEF can't solve reCAPTCHA): not a success.
-        let rendered = cef_render_or_install(url, effective_selector, render, use_residential)
-            .await
-            .filter(|h| !reddit_captcha_wall(&h.to_lowercase()));
-        if let Some(html) = rendered {
+        if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential).await {
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
@@ -941,7 +936,13 @@ async fn cef_render_with_retry(
                     Err(e) => e.to_string(),
                 }
             );
-            crate::cef::render_with(url, opts).await
+            let html = crate::cef::render_with(url, opts).await?;
+            // CEF can't solve a reCAPTCHA: a render that ends on Reddit's
+            // wall is a failure for every caller, not a page.
+            if reddit_captcha_wall(&html.to_lowercase()) {
+                anyhow::bail!("the page is a CAPTCHA wall the renderer can't get past");
+            }
+            Ok(html)
         }
     }
 }
@@ -949,7 +950,9 @@ async fn cef_render_with_retry(
 /// A CEF render is acceptable when it has plausible bulk AND isn't a
 /// challenge interstitial captured before its post-verification redirect.
 fn is_acceptable_render(html: &str) -> bool {
-    looks_like_real_render(html) && !looks_like_cloudflare_interstitial(html)
+    looks_like_real_render(html)
+        && !looks_like_cloudflare_interstitial(html)
+        && !reddit_captcha_wall(&html.to_lowercase())
 }
 
 /// Sanity check on a CEF render result. A successful page — even an empty
@@ -1672,6 +1675,12 @@ mod tests {
         assert!(!looks_like_real_render(""));
         assert!(!looks_like_real_render("<html><head></head><body></body></html>"));
         assert!(!looks_like_real_render(&"x".repeat(1500)));
+    }
+
+    #[test]
+    fn a_reddit_wall_is_not_an_acceptable_render() {
+        let wall = format!("<html><head><title>Reddit - Prove your humanity</title></head><body>{}</body></html>", "<p>x</p>".repeat(400));
+        assert!(!is_acceptable_render(&wall));
     }
 
     #[test]
