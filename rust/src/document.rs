@@ -66,41 +66,46 @@ pub fn may_be_document(content_type: Option<&str>) -> bool {
 /// so a label alone isn't trusted.
 /// - `%PDF-` near the start is a PDF.
 /// - A ZIP is a Word, Excel or PowerPoint file when it holds that format's
-///   main part, whose name is stored uncompressed in the ZIP.
-/// - An OLE file (the pre-2007 formats) by its main stream's name, stored
-///   in UTF-16, else by the Content-Type or an extension in `urls` (the
-///   final and requested URLs).
+///   main part.
+/// - An OLE file (the pre-2007 formats) by its main stream at the root,
+///   else by the Content-Type or an extension in `urls` (the final and
+///   requested URLs).
 pub fn detect(content_type: Option<&str>, urls: &[&url::Url], bytes: &[u8]) -> Option<Kind> {
     let mime = mime(content_type);
     let labeled = by_mime(&mime);
     if labeled.is_none() && !generic(&mime) {
         return None;
     }
-    let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
     if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
         return Some(Kind::Pdf);
     }
     if bytes.starts_with(b"PK\x03\x04") {
-        return if has(b"word/document.xml") {
-            Some(Kind::Docx)
-        } else if has(b"xl/workbook.xml") {
-            Some(Kind::Xlsx)
-        } else if has(b"ppt/presentation.xml") {
-            Some(Kind::Pptx)
-        } else {
-            None
-        };
+        // The package's own main part: a file embedded in it (an .xlsx
+        // chart in a .pptx) is one entry, its parts aren't.
+        let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+        return [
+            ("word/document.xml", Kind::Docx),
+            ("xl/workbook.xml", Kind::Xlsx),
+            ("ppt/presentation.xml", Kind::Pptx),
+        ]
+        .into_iter()
+        .find(|(name, _)| zip.index_for_name(name).is_some())
+        .map(|(_, k)| k);
     }
     if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
-        if has(&utf16("WordDocument")) {
-            return Some(Kind::Doc);
-        }
-        if has(&utf16("PowerPoint Document")) {
-            return Some(Kind::Ppt);
-        }
-        if has(&utf16("Workbook")) {
-            return Some(Kind::Xls);
+        // A stream at the root: an embedded object's sit in its storage.
+        if let Ok(cfb) = office_oxide::cfb::CfbReader::new(std::io::Cursor::new(bytes)) {
+            let root = [
+                ("WordDocument", Kind::Doc),
+                ("Workbook", Kind::Xls),
+                ("Book", Kind::Xls),
+                ("PowerPoint Document", Kind::Ppt),
+            ]
+            .into_iter()
+            .find(|(name, _)| cfb.find_entry(name).is_some());
+            if let Some((_, k)) = root {
+                return Some(k);
+            }
         }
         if let Some(k @ (Kind::Doc | Kind::Xls | Kind::Ppt)) = labeled {
             return Some(k);
@@ -273,6 +278,8 @@ fn join_pages<E: std::fmt::Display>(
     }
     match last_err {
         Some(e) if read == 0 => anyhow::bail!("this PDF couldn't be converted: {e}"),
+        // No page has text (a scanned PDF): nothing, not a row of separators.
+        _ if out.iter().all(|p| p.trim().is_empty()) => Ok(String::new()),
         _ => Ok(out.join(separator)),
     }
 }
@@ -294,12 +301,32 @@ mod tests {
         url::Url::parse(s).unwrap()
     }
 
-    const OLE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    /// A ZIP with these entries (stored, so the names aren't the point).
+    fn zip_with(names: &[&str]) -> Vec<u8> {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for n in names {
+            w.start_file(*n, opts).unwrap();
+            w.write_all(b"<x/>").unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
 
-    fn ole_with(stream: &str) -> Vec<u8> {
-        let mut b = OLE.to_vec();
-        b.extend(stream.encode_utf16().flat_map(u16::to_le_bytes));
-        b
+    /// An OLE compound file with these streams ("a/b" is stream b in
+    /// storage a).
+    fn ole_with(streams: &[&str]) -> Vec<u8> {
+        use std::io::Write;
+        let mut c = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+        for s in streams {
+            if let Some((dir, _)) = s.rsplit_once('/') {
+                c.create_storage_all(format!("/{dir}")).unwrap();
+            }
+            c.create_stream(format!("/{s}")).unwrap().write_all(b"x").unwrap();
+        }
+        c.flush().unwrap();
+        c.into_inner().into_inner()
     }
 
     #[test]
@@ -311,7 +338,7 @@ mod tests {
         assert_eq!(detect(Some("application/vnd.ms-excel"), &[&u], b"state,population\nCO,5.8"), None);
         assert_eq!(detect(Some("application/msword"), &[&u], b"{\\rtf1\\ansi"), None);
         // The bytes decide which format: a .docx labeled as an old Word file.
-        assert_eq!(detect(Some("application/msword"), &[&u], b"PK\x03\x04..word/document.xml"), Some(Kind::Docx));
+        assert_eq!(detect(Some("application/msword"), &[&u], &zip_with(&["word/document.xml"])), Some(Kind::Docx));
         // A page is never a document, whatever its bytes.
         assert_eq!(detect(Some("text/html"), &[&u], b"%PDF-1.7"), None);
     }
@@ -321,17 +348,41 @@ mod tests {
         let dl = url("https://bucket.s3.amazonaws.com/abc123?X-Amz-Signature=x");
         let bin = Some("application/octet-stream");
         assert_eq!(detect(bin, &[&dl], b"%PDF-1.4\n"), Some(Kind::Pdf));
-        assert_eq!(detect(None, &[&dl], b"PK\x03\x04....word/document.xml"), Some(Kind::Docx));
-        assert_eq!(detect(bin, &[&dl], b"PK\x03\x04....xl/workbook.xml"), Some(Kind::Xlsx));
-        assert_eq!(detect(bin, &[&dl], b"PK\x03\x04....ppt/presentation.xml"), Some(Kind::Pptx));
-        assert_eq!(detect(bin, &[&dl], b"PK\x03\x04....src/main.rs"), None);
-        assert_eq!(detect(bin, &[&dl], &ole_with("WordDocument")), Some(Kind::Doc));
-        assert_eq!(detect(bin, &[&dl], &ole_with("Workbook")), Some(Kind::Xls));
-        assert_eq!(detect(bin, &[&dl], &ole_with("PowerPoint Document")), Some(Kind::Ppt));
+        assert_eq!(detect(None, &[&dl], &zip_with(&["[Content_Types].xml", "word/document.xml"])), Some(Kind::Docx));
+        assert_eq!(detect(bin, &[&dl], &zip_with(&["xl/workbook.xml"])), Some(Kind::Xlsx));
+        assert_eq!(detect(bin, &[&dl], &zip_with(&["ppt/presentation.xml"])), Some(Kind::Pptx));
+        assert_eq!(detect(bin, &[&dl], &zip_with(&["src/main.rs"])), None);
+        assert_eq!(detect(bin, &[&dl], &ole_with(&["WordDocument"])), Some(Kind::Doc));
+        assert_eq!(detect(bin, &[&dl], &ole_with(&["Workbook"])), Some(Kind::Xls));
+        assert_eq!(detect(bin, &[&dl], &ole_with(&["PowerPoint Document"])), Some(Kind::Ppt));
         // An OLE file with no telling stream: the requested URL's extension.
         let asked = url("https://x.org/files/old.XLS");
-        assert_eq!(detect(bin, &[&dl, &asked], &OLE), Some(Kind::Xls));
-        assert_eq!(detect(bin, &[&url("https://x.org/setup.msi")], &OLE), None);
+        assert_eq!(detect(bin, &[&dl, &asked], &ole_with(&["Other"])), Some(Kind::Xls));
+        assert_eq!(detect(bin, &[&url("https://x.org/setup.msi")], &ole_with(&["Other"])), None);
+    }
+
+    #[test]
+    fn an_embedded_file_doesnt_decide_the_format() {
+        let bin = Some("application/octet-stream");
+        let u = url("https://x.org/download");
+        // A presentation with a spreadsheet stored inside it, uncompressed:
+        // the spreadsheet's part names are in the bytes, but not entries.
+        let xlsx = zip_with(&["xl/workbook.xml"]);
+        let mut pptx = {
+            use std::io::Write;
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            w.start_file("ppt/embeddings/Sheet.xlsx", opts).unwrap();
+            w.write_all(&xlsx).unwrap();
+            w.start_file("ppt/presentation.xml", opts).unwrap();
+            w.finish().unwrap().into_inner()
+        };
+        assert_eq!(detect(bin, &[&u], &pptx), Some(Kind::Pptx));
+        pptx.clear();
+        // A workbook with a Word document embedded in its object pool.
+        let xls = ole_with(&["ObjectPool/_1234/WordDocument", "Workbook"]);
+        assert_eq!(detect(bin, &[&u], &xls), Some(Kind::Xls));
     }
 
     #[test]
@@ -348,6 +399,12 @@ mod tests {
         assert!(may_be_document(None));
         assert!(!may_be_document(Some("text/html; charset=utf-8")));
         assert!(!may_be_document(Some("image/png")));
+    }
+
+    #[test]
+    fn pages_without_text_are_no_text() {
+        let blank: Vec<std::result::Result<String, &str>> = vec![Ok(String::new()), Ok("  \n".into())];
+        assert_eq!(join_pages(blank.into_iter(), "\n---\n").unwrap(), "");
     }
 
     #[test]

@@ -32,6 +32,7 @@ tower-http = { version = "0.6", features = ["cors"] }
 dom_smoothie = "0.20"
 pdf_oxide = { version = "0.3.78", default-features = false, features = ["legacy-crypto"] }
 office_oxide = "0.1.17"
+zip = { version = "9.4.1", default-features = false }
 
 [build-dependencies]
 cc = "1.0"
@@ -40,3 +41,6 @@ cc = "1.0"
 # so `wick install cef` can tell when HTTPS would have no trusted roots.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustls-native-certs = "0.8"
+
+[dev-dependencies]
+cfb = "0.10"
