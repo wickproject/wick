@@ -16,7 +16,7 @@ pub type Cronet_ClientContext = *mut c_void;
 pub type Cronet_String = *const c_char;
 
 pub const RESULT_SUCCESS: c_int = 0;
-pub const HTTP_CACHE_MODE_DISK: c_int = 3;
+pub const HTTP_CACHE_MODE_DISABLED: c_int = 0;
 
 // Callback function pointer types
 pub type ExecuteFunc = unsafe extern "C" fn(Cronet_ExecutorPtr, Cronet_RunnablePtr);
@@ -117,6 +117,8 @@ extern "C" {
     pub fn Cronet_UrlRequest_Start(request: Cronet_UrlRequestPtr) -> c_int;
     pub fn Cronet_UrlRequest_Read(request: Cronet_UrlRequestPtr, buffer: Cronet_BufferPtr) -> c_int;
     pub fn Cronet_UrlRequest_FollowRedirect(request: Cronet_UrlRequestPtr) -> c_int;
+    /// Cronet_UrlRequestParams_REQUEST_PRIORITY: IDLE 0 … HIGHEST 4.
+    pub fn Cronet_UrlRequestParams_priority_set(params: Cronet_UrlRequestParamsPtr, priority: c_int);
     pub fn Cronet_UrlRequest_Cancel(request: Cronet_UrlRequestPtr);
 
     // UrlResponseInfo

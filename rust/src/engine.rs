@@ -4,8 +4,9 @@ use std::path::PathBuf;
 #[cfg(feature = "cronet")]
 use crate::cronet;
 
-const CHROME_MAJOR: &str = "143";
-const CHROME_FULL: &str = "143.0.7499.109";
+// Must match the Chromium that libcronet is built from (scripts/download-*),
+// so the TLS fingerprint and the claimed browser agree.
+const CHROME_MAJOR: usize = 154;
 
 /// HTTP client with Chrome-equivalent headers.
 /// With the `cronet` feature, uses Chromium's actual network stack.
@@ -89,7 +90,8 @@ impl Client {
         for _ in 0..=20 {
             let host = url_host(&url);
             let sent = https_token(&url);
-            let mut headers: Vec<(&str, &str)> = chrome_header_pairs();
+            let https = url::Url::parse(&url).is_ok_and(|u| u.scheme() == "https");
+            let mut headers: Vec<(&str, &str)> = chrome_header_pairs_for(https);
             let cookie = cookie_for_hop(&url, sent.as_ref().map(|(_, t)| t.as_str()));
             if let Some(c) = cookie.as_deref() {
                 headers.push(("Cookie", c));
@@ -225,28 +227,80 @@ fn storage_path() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".wick").join("data"))
 }
 
+/// Chrome's reduced user agent: since UA reduction, Chrome sends only its
+/// major version (`Chrome/143.0.0.0`). A full build number marks a client
+/// that isn't Chrome.
 pub fn chrome_user_agent() -> String {
     format!(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
          AppleWebKit/537.36 (KHTML, like Gecko) \
-         Chrome/{CHROME_FULL} Safari/537.36"
+         Chrome/{CHROME_MAJOR}.0.0.0 Safari/537.36"
     )
 }
 
-/// Header pairs for Cronet (name, value).
+/// Header pairs for Cronet (name, value): what Chrome sends for a
+/// top-level navigation typed into the address bar, in Chrome's order and
+/// with Chrome's HTTP/1.1 casing (HTTP/2 and 3 lowercase every name). The
+/// user agent is passed here, not left to Cronet, which would append it last
+/// (a tell: Chrome sends it right after the client hints). Client hints and
+/// Sec-Fetch-* go only to https, as in Chrome (secure contexts only).
 #[cfg(feature = "cronet")]
-fn chrome_header_pairs() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"),
-        ("Accept-Language", "en-US,en;q=0.9"),
-        ("Accept-Encoding", "gzip, deflate, br, zstd"),
-        ("Cache-Control", "max-age=0"),
-        ("Sec-Fetch-Dest", "document"),
-        ("Sec-Fetch-Mode", "navigate"),
-        ("Sec-Fetch-Site", "none"),
-        ("Sec-Fetch-User", "?1"),
-        ("Upgrade-Insecure-Requests", "1"),
-    ]
+fn chrome_header_pairs_for(https: bool) -> Vec<(&'static str, &'static str)> {
+    let mut h = Vec::with_capacity(12);
+    if https {
+        h.push(("sec-ch-ua", sec_ch_ua()));
+        h.push(("sec-ch-ua-mobile", "?0"));
+        h.push(("sec-ch-ua-platform", "\"macOS\""));
+    }
+    h.push(("Upgrade-Insecure-Requests", "1"));
+    h.push(("User-Agent", user_agent()));
+    // Chrome also offers application/signed-exchange, which Wick can't
+    // decode, so it's left out.
+    h.push(("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"));
+    if https {
+        h.push(("Sec-Fetch-Site", "none"));
+        h.push(("Sec-Fetch-Mode", "navigate"));
+        h.push(("Sec-Fetch-User", "?1"));
+        h.push(("Sec-Fetch-Dest", "document"));
+    }
+    h.push(("Accept-Encoding", "gzip, deflate, br, zstd"));
+    h.push(("Accept-Language", "en-US,en;q=0.9"));
+    h
+}
+
+#[cfg(feature = "cronet")]
+fn user_agent() -> &'static str {
+    static UA: std::sync::LazyLock<String> = std::sync::LazyLock::new(chrome_user_agent);
+    &UA
+}
+
+#[cfg(feature = "cronet")]
+fn sec_ch_ua() -> &'static str {
+    static V: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| brand_list(CHROME_MAJOR));
+    &V
+}
+
+/// Chrome's `sec-ch-ua` brand list for a major version, built the way
+/// Chromium does (user_agent_utils.cc): a GREASE brand whose punctuation,
+/// version and position all derive from the major version.
+fn brand_list(major: usize) -> String {
+    const CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+    const VERSIONS: [&str; 3] = ["8", "99", "24"];
+    const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let grease = format!(
+        "\"Not{}A{}Brand\";v=\"{}\"",
+        CHARS[major % CHARS.len()],
+        CHARS[(major + 1) % CHARS.len()],
+        VERSIONS[major % VERSIONS.len()]
+    );
+    let chromium = format!("\"Chromium\";v=\"{major}\"");
+    let chrome = format!("\"Google Chrome\";v=\"{major}\"");
+    let order = ORDERS[major % ORDERS.len()];
+    let mut slots = [String::new(), String::new(), String::new()];
+    slots[order[0]] = grease;
+    slots[order[1]] = chromium;
+    slots[order[2]] = chrome;
+    slots.join(", ")
 }
 
 /// Headers for reqwest fallback.
@@ -262,9 +316,7 @@ fn chrome_headers_reqwest() -> reqwest::header::HeaderMap {
     h.insert("Cache-Control", HeaderValue::from_static("max-age=0"));
     h.insert(
         "Sec-Ch-Ua",
-        HeaderValue::from_str(&format!(
-            r#""Chromium";v="{CHROME_MAJOR}", "Google Chrome";v="{CHROME_MAJOR}", "Not:A-Brand";v="24""#
-        )).unwrap(),
+        HeaderValue::from_str(&brand_list(CHROME_MAJOR)).unwrap(),
     );
     h.insert("Sec-Ch-Ua-Mobile", HeaderValue::from_static("?0"));
     h.insert("Sec-Ch-Ua-Platform", HeaderValue::from_static("\"macOS\""));
@@ -293,5 +345,36 @@ mod tests {
         crate::captcha::store_cookie("httpbin.org", "/headers", "scoped", "pathcheck7");
         let r = client.get("https://httpbin.org/redirect-to?url=%2Fheaders").await.unwrap();
         assert!(r.body.contains("scoped=pathcheck7"), "{}", r.body);
+    }
+}
+
+#[cfg(test)]
+mod brand_tests {
+    #[test]
+    fn user_agent_is_reduced_and_matches_the_brand_list() {
+        let ua = super::chrome_user_agent();
+        assert!(ua.contains(&format!("Chrome/{}.0.0.0 ", super::CHROME_MAJOR)), "{ua}");
+        assert!(!ua.contains("HeadlessChrome") && !ua.contains("Electron"));
+        assert!(super::brand_list(super::CHROME_MAJOR).contains(&format!("\"Chromium\";v=\"{}\"", super::CHROME_MAJOR)));
+    }
+
+    #[cfg(feature = "cronet")]
+    #[test]
+    fn client_hints_and_sec_fetch_only_over_https() {
+        let names = |https| super::chrome_header_pairs_for(https).iter().map(|(n, _)| n.to_ascii_lowercase()).collect::<Vec<_>>();
+        let plain = names(false);
+        assert!(!plain.iter().any(|n| n.starts_with("sec-")), "{plain:?}");
+        let secure = names(true);
+        assert_eq!(secure.first().map(String::as_str), Some("sec-ch-ua"));
+        assert!(secure.iter().any(|n| n == "sec-fetch-mode"));
+    }
+
+    #[test]
+    fn matches_real_chrome_158() {
+        // Captured from Chrome 158's request to tls.peet.ws.
+        assert_eq!(
+            super::brand_list(158),
+            "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\""
+        );
     }
 }

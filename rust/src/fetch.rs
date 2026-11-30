@@ -936,7 +936,13 @@ async fn cef_render_with_retry(
                     Err(e) => e.to_string(),
                 }
             );
-            crate::cef::render_with(url, opts).await
+            let html = crate::cef::render_with(url, opts).await?;
+            // CEF can't solve a reCAPTCHA: a render that ends on Reddit's
+            // wall is a failure for every caller, not a page.
+            if reddit_captcha_wall(&html.to_lowercase()) {
+                anyhow::bail!("the page is a CAPTCHA wall the renderer can't get past");
+            }
+            Ok(html)
         }
     }
 }
@@ -944,7 +950,9 @@ async fn cef_render_with_retry(
 /// A CEF render is acceptable when it has plausible bulk AND isn't a
 /// challenge interstitial captured before its post-verification redirect.
 fn is_acceptable_render(html: &str) -> bool {
-    looks_like_real_render(html) && !looks_like_cloudflare_interstitial(html)
+    looks_like_real_render(html)
+        && !looks_like_cloudflare_interstitial(html)
+        && !reddit_captcha_wall(&html.to_lowercase())
 }
 
 /// Sanity check on a CEF render result. A successful page — even an empty
@@ -1053,8 +1061,10 @@ pub async fn fetch_html(
     let timing_ms = start.elapsed().as_millis() as u64;
     // A confirmed AWS WAF challenge (202, or the 405 CAPTCHA) also gets a
     // render: a host on the token path lands here once its token expires.
+    // Reddit's reCAPTCHA wall comes back as HTTP 200: a block all the same.
     let blocked = is_block_status(resp.status)
-        || crate::waf_token::is_challenge(resp.status, resp.body.as_bytes());
+        || crate::waf_token::is_challenge(resp.status, resp.body.as_bytes())
+        || reddit_captcha_wall(&resp.body.to_lowercase());
 
     // Cronet got blocked but CEF is available — escalate, mirroring fetch().
     // Without this, crawl/map silently fail on JS-heavy or stealth-required
@@ -1379,7 +1389,18 @@ fn is_js_required_shell(body: &str) -> bool {
     // submits the form. Requiring Reddit's static-asset host keeps other
     // pages that read a form field of that name from matching.
     let reddit_pow = lower.contains("nameditem(\"solution\")") && lower.contains("redditstatic.com");
-    reddit_pow || SIGNALS.iter().any(|s| lower.contains(s))
+    reddit_pow || SIGNALS.iter().any(|s| lower.contains(s)) || reddit_captcha_wall(&lower)
+}
+
+/// Reddit's reCAPTCHA wall, served as HTTP 200 with the title "Reddit -
+/// Prove your humanity". Matched on the trimmed title text, so whitespace
+/// or attributes in the tag don't matter. `lower` is the lowercased body.
+fn reddit_captcha_wall(lower: &str) -> bool {
+    let Some(open) = lower.find("<title") else { return false };
+    let Some(gt) = lower[open..].find('>') else { return false };
+    let start = open + gt + 1;
+    let Some(end) = lower[start..].find("</title>") else { return false };
+    lower[start..start + end].split_whitespace().collect::<Vec<_>>().join(" ") == "reddit - prove your humanity"
 }
 
 fn record_strategy(host: Option<&str>, strategy: &str, needs_residential: bool, time_ms: u64) {
@@ -1578,6 +1599,16 @@ mod tests {
     }
 
     #[test]
+    fn js_shell_detects_reddit_recaptcha_wall() {
+        let body = r#"<html><head><title>Reddit - Prove your humanity</title></head>
+            <body><h1>Prove your humanity</h1><div class="g-recaptcha"></div></body></html>"#;
+        assert!(is_js_required_shell(body));
+        let spaced = "<html><head><title data-x=\"1\">\n  Reddit - Prove your humanity\n</title></head></html>";
+        assert!(is_js_required_shell(spaced));
+        assert!(!is_js_required_shell("<title>How to prove your humanity on Reddit</title><p>article</p>"));
+    }
+
+    #[test]
     fn js_shell_detects_reddit_proof_of_work() {
         let body = r#"<link href="https://www.redditstatic.com/shreddit/assets/favicon/64x64.png" rel="icon">
             <title>
@@ -1646,6 +1677,12 @@ mod tests {
         assert!(!looks_like_real_render(""));
         assert!(!looks_like_real_render("<html><head></head><body></body></html>"));
         assert!(!looks_like_real_render(&"x".repeat(1500)));
+    }
+
+    #[test]
+    fn a_reddit_wall_is_not_an_acceptable_render() {
+        let wall = format!("<html><head><title>Reddit - Prove your humanity</title></head><body>{}</body></html>", "<p>x</p>".repeat(400));
+        assert!(!is_acceptable_render(&wall));
     }
 
     #[test]
