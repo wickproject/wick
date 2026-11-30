@@ -121,6 +121,9 @@ impl Engine {
             let params = ffi::Cronet_UrlRequestParams_Create();
             let method = CString::new("GET").unwrap();
             ffi::Cronet_UrlRequestParams_http_method_set(params, method.as_ptr());
+            // HIGHEST, as Chrome uses for a top-level page: it sends
+            // `priority: u=0, i` (MEDIUM, the default, sends u=1).
+            ffi::Cronet_UrlRequestParams_priority_set(params, 4);
 
             for (name, value) in headers {
                 let h = ffi::Cronet_HttpHeader_Create();

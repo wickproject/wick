@@ -117,6 +117,8 @@ extern "C" {
     pub fn Cronet_UrlRequest_Start(request: Cronet_UrlRequestPtr) -> c_int;
     pub fn Cronet_UrlRequest_Read(request: Cronet_UrlRequestPtr, buffer: Cronet_BufferPtr) -> c_int;
     pub fn Cronet_UrlRequest_FollowRedirect(request: Cronet_UrlRequestPtr) -> c_int;
+    /// Cronet_UrlRequestParams_REQUEST_PRIORITY: IDLE 0 … HIGHEST 4.
+    pub fn Cronet_UrlRequestParams_priority_set(params: Cronet_UrlRequestParamsPtr, priority: c_int);
     pub fn Cronet_UrlRequest_Cancel(request: Cronet_UrlRequestPtr);
 
     // UrlResponseInfo

@@ -4,8 +4,9 @@ use std::path::PathBuf;
 #[cfg(feature = "cronet")]
 use crate::cronet;
 
-const CHROME_MAJOR: &str = "143";
-const CHROME_FULL: &str = "143.0.7499.109";
+// Must match the Chromium that libcronet is built from (scripts/download-*),
+// so the TLS fingerprint and the claimed browser agree.
+const CHROME_MAJOR: &str = "154";
 
 /// HTTP client with Chrome-equivalent headers.
 /// With the `cronet` feature, uses Chromium's actual network stack.
@@ -225,28 +226,73 @@ fn storage_path() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".wick").join("data"))
 }
 
+/// Chrome's reduced user agent: since UA reduction, Chrome sends only its
+/// major version (`Chrome/143.0.0.0`). A full build number marks a client
+/// that isn't Chrome.
 pub fn chrome_user_agent() -> String {
     format!(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
          AppleWebKit/537.36 (KHTML, like Gecko) \
-         Chrome/{CHROME_FULL} Safari/537.36"
+         Chrome/{CHROME_MAJOR}.0.0.0 Safari/537.36"
     )
 }
 
-/// Header pairs for Cronet (name, value).
+/// Header pairs for Cronet (name, value): what Chrome sends for a
+/// top-level navigation typed into the address bar, in Chrome's order. The
+/// user agent is passed here, not left to Cronet, which would append it last
+/// (a tell: Chrome sends it right after the client hints).
 #[cfg(feature = "cronet")]
 fn chrome_header_pairs() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"),
-        ("Accept-Language", "en-US,en;q=0.9"),
-        ("Accept-Encoding", "gzip, deflate, br, zstd"),
-        ("Cache-Control", "max-age=0"),
-        ("Sec-Fetch-Dest", "document"),
-        ("Sec-Fetch-Mode", "navigate"),
-        ("Sec-Fetch-Site", "none"),
-        ("Sec-Fetch-User", "?1"),
-        ("Upgrade-Insecure-Requests", "1"),
+        ("sec-ch-ua", sec_ch_ua()),
+        ("sec-ch-ua-mobile", "?0"),
+        ("sec-ch-ua-platform", "\"macOS\""),
+        ("upgrade-insecure-requests", "1"),
+        ("user-agent", user_agent()),
+        ("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"),
+        ("sec-fetch-site", "none"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-user", "?1"),
+        ("sec-fetch-dest", "document"),
+        ("accept-encoding", "gzip, deflate, br, zstd"),
+        ("accept-language", "en-US,en;q=0.9"),
     ]
+}
+
+#[cfg(feature = "cronet")]
+fn user_agent() -> &'static str {
+    static UA: std::sync::LazyLock<String> = std::sync::LazyLock::new(chrome_user_agent);
+    &UA
+}
+
+#[cfg(feature = "cronet")]
+fn sec_ch_ua() -> &'static str {
+    static V: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| brand_list(CHROME_MAJOR.parse().unwrap_or(154)));
+    &V
+}
+
+/// Chrome's `sec-ch-ua` brand list for a major version, built the way
+/// Chromium does (user_agent_utils.cc): a GREASE brand whose punctuation,
+/// version and position all derive from the major version.
+fn brand_list(major: usize) -> String {
+    const CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+    const VERSIONS: [&str; 3] = ["8", "99", "24"];
+    const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let grease = format!(
+        "\"Not{}A{}Brand\";v=\"{}\"",
+        CHARS[major % CHARS.len()],
+        CHARS[(major + 1) % CHARS.len()],
+        VERSIONS[major % VERSIONS.len()]
+    );
+    let chromium = format!("\"Chromium\";v=\"{major}\"");
+    let chrome = format!("\"Google Chrome\";v=\"{major}\"");
+    let order = ORDERS[major % ORDERS.len()];
+    let mut slots = [String::new(), String::new(), String::new()];
+    slots[order[0]] = grease;
+    slots[order[1]] = chromium;
+    slots[order[2]] = chrome;
+    slots.join(", ")
 }
 
 /// Headers for reqwest fallback.
@@ -263,7 +309,8 @@ fn chrome_headers_reqwest() -> reqwest::header::HeaderMap {
     h.insert(
         "Sec-Ch-Ua",
         HeaderValue::from_str(&format!(
-            r#""Chromium";v="{CHROME_MAJOR}", "Google Chrome";v="{CHROME_MAJOR}", "Not:A-Brand";v="24""#
+            "{}",
+            brand_list(CHROME_MAJOR.parse().unwrap_or(154))
         )).unwrap(),
     );
     h.insert("Sec-Ch-Ua-Mobile", HeaderValue::from_static("?0"));
@@ -293,5 +340,17 @@ mod tests {
         crate::captcha::store_cookie("httpbin.org", "/headers", "scoped", "pathcheck7");
         let r = client.get("https://httpbin.org/redirect-to?url=%2Fheaders").await.unwrap();
         assert!(r.body.contains("scoped=pathcheck7"), "{}", r.body);
+    }
+}
+
+#[cfg(test)]
+mod brand_tests {
+    #[test]
+    fn matches_real_chrome_158() {
+        // Captured from Chrome 158's request to tls.peet.ws.
+        assert_eq!(
+            super::brand_list(158),
+            "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\""
+        );
     }
 }

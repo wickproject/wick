@@ -1,6 +1,6 @@
 [package]
 name = "wick"
-version = "0.13.10"
+version = "0.13.11"
 edition = "2021"
 description = "Browser-grade web access for AI agents"
 license = "MIT"
