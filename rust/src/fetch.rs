@@ -1340,6 +1340,7 @@ fn is_challenge(body: &str) -> bool {
         "checking your browser",
         "google.com/recaptcha",
         "hcaptcha.com",
+        "captcha-delivery.com", // DataDome, the one CAPTCHA CapSolver auto-solves
     ]
     .iter()
     .any(|sig| lower.contains(sig))
@@ -1602,6 +1603,12 @@ mod tests {
         assert!(is_data_path(&u("https://example.com/sitemap.XML")));
         assert!(!is_data_path(&u("https://www.reddit.com/r/rust/")));
         assert!(!is_data_path(&u("https://example.com/json")));
+    }
+
+    #[test]
+    fn datadome_block_is_a_captcha_challenge() {
+        let body = r#"<html><body><iframe src="https://geo.captcha-delivery.com/captcha/?initialCid=x&t=fe"></iframe></body></html>"#;
+        assert!(is_challenge(body));
     }
 
     #[test]

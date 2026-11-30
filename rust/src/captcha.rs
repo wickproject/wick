@@ -43,6 +43,15 @@ pub fn store_cookie(host: &str, path: &str, name: &str, value: &str) {
     if name == "aws-waf-token" {
         return;
     }
+    // An empty value is how a site deletes a cookie: drop the stored one.
+    if value.is_empty() {
+        let path = if path.starts_with('/') { path } else { "/" };
+        let mut jar = COOKIE_JAR.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cookies) = jar.get_mut(&host.trim_start_matches('.').to_ascii_lowercase()) {
+            cookies.retain(|c| !(c.name == name && c.path == path));
+        }
+        return;
+    }
     let domain = host.trim_start_matches('.').to_ascii_lowercase();
     let host_ok = !domain.is_empty() && domain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
     if !host_ok
@@ -194,6 +203,13 @@ mod tests {
         assert_eq!(cookie_header("path-test.example", "/shopping").as_deref(), Some("dd=x"));
         store_cookie("path-test.example", "/shop", "sid", "s2");
         assert_eq!(cookie_header("path-test.example", "/shop").as_deref(), Some("sid=s2; dd=x"));
+    }
+
+    #[test]
+    fn an_empty_value_deletes_the_cookie() {
+        store_cookie("del-test.example", "/", "sid", "old");
+        store_cookie("del-test.example", "/", "sid", "");
+        assert_eq!(cookie_header("del-test.example", "/"), None);
     }
 
     #[test]
