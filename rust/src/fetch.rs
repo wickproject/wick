@@ -99,22 +99,6 @@ pub async fn fetch(
 
     let host = parsed.host_str().ok_or_else(|| anyhow::anyhow!("missing host"))?;
 
-    // Rewrite www.reddit.com → old.reddit.com for better content extraction.
-    if host == "www.reddit.com" || host == "reddit.com" {
-        let old_url = url
-            .replace("://www.reddit.com", "://old.reddit.com")
-            .replace("://reddit.com", "://old.reddit.com");
-        return Box::pin(fetch(
-            client,
-            &old_url,
-            format,
-            respect_robots,
-            render,
-            wait_for_selector,
-        ))
-        .await;
-    }
-
     // robots.txt check. Not a "strategy" outcome — don't tag as telemetry.
     if respect_robots && !robots::check(client, url).await {
         return Ok(FetchResult {
@@ -973,16 +957,6 @@ pub async fn fetch_html(
 
     let host = parsed.host_str().ok_or_else(|| anyhow::anyhow!("missing host"))?;
 
-    // Mirror fetch()'s Reddit rewrite so `wick crawl` doesn't land on
-    // new-reddit's challenge wall when fetch() would have taken the
-    // old-reddit happy path.
-    if host == "www.reddit.com" || host == "reddit.com" {
-        let old_url = url
-            .replace("://www.reddit.com", "://old.reddit.com")
-            .replace("://reddit.com", "://old.reddit.com");
-        return Box::pin(fetch_html(client, &old_url, respect_robots)).await;
-    }
-
     if respect_robots && !robots::check(client, url).await {
         return Ok(FetchHtmlResult {
             html: String::new(), url: url.to_string(), status_code: 0,
@@ -1344,6 +1318,9 @@ fn is_js_required_shell(body: &str) -> bool {
         "this site requires javascript",
         "enable javascript to see google maps",          // Google Maps
         "when you have eliminated the javascript",       // Google "Sherlock" variant — Maps and a few others
+        "we need to verify that you're not a robot",     // AWS WAF challenge (IMDb, Amazon), served as HTTP 202
+        "we need to verify that you’re not a robot",     // AWS WAF (curly apostrophe)
+        "nameditem(\"solution\")",                       // Reddit proof-of-work interstitial
     ];
     SIGNALS.iter().any(|s| lower.contains(s))
 }
@@ -1495,6 +1472,25 @@ mod tests {
             whatever remains must be an empty page.</div>
             <a href="..." target="_blank">Enable JavaScript to see Google Maps.</a>
             </div></div>"#;
+        assert!(is_js_required_shell(body));
+    }
+
+    #[test]
+    fn js_shell_detects_aws_waf_challenge() {
+        // IMDb and Amazon serve this as HTTP 202, which isn't an error, so
+        // without the signal Wick returned the challenge as the page.
+        let body = r#"<script src="https://x.token.awswaf.com/x/challenge.js"></script>
+            <noscript><h1>JavaScript is disabled</h1>
+            In order to continue, we need to verify that you're not a robot.
+            This requires JavaScript.</noscript>"#;
+        assert!(is_js_required_shell(body));
+    }
+
+    #[test]
+    fn js_shell_detects_reddit_proof_of_work() {
+        let body = r#"<title>Reddit</title><script>document.addEventListener("DOMContentLoaded",
+            async function(){var e=document.forms[0];e.elements.namedItem("solution").value=n,
+            e.requestSubmit()},{once:!0});</script><main><div class='logo'></div></main>"#;
         assert!(is_js_required_shell(body));
     }
 

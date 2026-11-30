@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-06-26",
+  "updated_at": "2026-11-29",
   "note": "Curated, evolving per-site behavior rules — the shared 'known behaviors' list. Distinct from the per-machine site-cache: these ship with the binary so a brand-new client routes correctly on its FIRST visit instead of re-paying the Cronet-fail-then-escalate cost. Hand-seeded here from anti-bot-vendor knowledge (bench/sites.txt) plus live failure telemetry; the self-improvement harness overwrites entries with measured results and clients refresh this from releases.getwick.dev/v1/site-rules. 'render' and 'needs_residential' drive fetch.rs; 'vendor'/'confidence'/'source' are advisory metadata. needs_residential is mostly advisory for local users (who lack a residential exit) and actionable for server/Pro deployments + the CEF residential tunnel.",
   "rules": {
     "x.com": { "render": "cef", "wait_for_selector": "article", "vendor": "x-spa", "confidence": 0.85, "source": "seed" },
@@ -9,6 +9,7 @@
     "facebook.com": { "render": "cef", "vendor": "meta-spa", "confidence": 0.75, "source": "seed" },
     "tiktok.com": { "render": "cef", "vendor": "tiktok", "confidence": 0.7, "source": "seed" },
     "linkedin.com": { "render": "cef", "vendor": "akamai", "confidence": 0.8, "source": "seed" },
+    "reddit.com": { "render": "cef", "vendor": "reddit-pow", "confidence": 0.8, "source": "seed" },
     "reuters.com": { "render": "cef", "vendor": "bot-managed", "confidence": 0.85, "source": "seed" },
     "bloomberg.com": { "render": "cef", "vendor": "bot-managed", "confidence": 0.8, "source": "seed" },
     "tradingview.com": { "render": "cef", "vendor": "spa", "confidence": 0.8, "source": "seed" },

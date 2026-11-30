@@ -2,11 +2,13 @@
 
 [![wickproject/wick MCP server](https://glama.ai/mcp/servers/wickproject/wick/badges/score.svg)](https://glama.ai/mcp/servers/wickproject/wick)
 
-**Browser-grade web access for AI agents.** [Docs](https://getwick.dev/docs.html) | [Blog](https://getwick.dev/blog/wick-0-6-crawl-and-100-percent.html) | [getwick.dev](https://getwick.dev)
+**Browser-grade web access for AI agents.** [Docs](https://getwick.dev/docs.html) | [Blog](https://getwick.dev/blog/) | [getwick.dev](https://getwick.dev)
 
 Your AI agent gets blocked on the web. Wick fixes that.
 
-Wick is an MCP server that uses Chrome's actual network stack so the TLS fingerprint is identical to a real browser. It runs locally from your own IP, and returns clean markdown. We tested it against 25 anti-bot-protected sites — Cloudflare, Akamai, PerimeterX, AWS WAF — and scored **100%**.
+Wick is an MCP server that uses Chrome's actual network stack so the TLS fingerprint is identical to a real browser. It runs locally from your own IP and returns clean markdown. When a page is blocked or needs JavaScript, it can fall back to a real Chromium renderer. It's free and MIT licensed.
+
+On a test of 25 popular sites behind Cloudflare, Akamai, PerimeterX, DataDome and AWS WAF, it returned the real page for 23 ([results](#how-well-it-works)).
 
 Built by the creator of [Lantern](https://lantern.io), a censorship circumvention tool used by 150M+ people in Iran, China, and Russia. The same TLS evasion techniques that bypass government censors, applied to anti-bot walls.
 
@@ -45,6 +47,12 @@ wick setup
 
 `wick setup` auto-detects your MCP clients (Claude Code, Cursor, etc.) and configures them.
 
+**Chromium renderer (optional, recommended):**
+```bash
+wick install cef
+```
+Pages that are blocked or render only with JavaScript need it. It's available for macOS arm64 and Linux x64, and needs no root. On Linux it lists any system libraries it's missing, with the command that installs them. Without it, Wick uses Chrome's network stack alone, and a page that needs the renderer comes back with a hint to install it.
+
 ## Tools
 
 ### `wick_fetch`
@@ -59,7 +67,19 @@ wick fetch https://www.nytimes.com
 |---|---|---|---|
 | `url` | string | required | The URL to fetch |
 | `format` | string | `"markdown"` | Output: `markdown`, `html`, or `text` |
+| `render` | string | `"auto"` | `auto` uses Chrome's network stack and switches to the Chromium renderer for a blocked or JavaScript-only page, or a site known to need it. `cef` forces the renderer, `cronet` never uses it |
+| `wait_for_selector` | string | none | CSS selector to wait for before capturing a rendered page |
 | `respect_robots` | bool | `true` | Whether to respect robots.txt |
+
+A 404 lists likely URLs on the same site.
+
+### `wick_fetch_to_file`
+
+Save the raw response (PDFs, images, archives) to a local file. Creates missing parent directories, and overwrites an existing file.
+
+```
+wick fetch --format raw https://example.com/paper.pdf > paper.pdf
+```
 
 ### `wick_crawl`
 
@@ -75,6 +95,7 @@ wick crawl https://docs.example.com --depth 2 --max-pages 10
 | `max_depth` | number | `2` | How many links deep to follow (max 5) |
 | `max_pages` | number | `10` | Pages to fetch (max 50) |
 | `path_filter` | string | none | Only crawl paths starting with this prefix |
+| `format` | string | `"markdown"` | Output: `markdown`, `html`, or `text` |
 | `respect_robots` | bool | `true` | Whether to respect robots.txt |
 
 ### `wick_map`
@@ -91,10 +112,11 @@ wick map https://example.com --limit 100
 | `limit` | number | `100` | Max URLs to discover (max 5000) |
 | `use_sitemap` | bool | `true` | Check sitemap.xml first |
 | `path_filter` | string | none | Only include paths with this prefix |
+| `respect_robots` | bool | `true` | Whether to respect robots.txt |
 
 ### `wick_search`
 
-Search the web. Use `wick_fetch` to read any result in full.
+Search the web (DuckDuckGo). Returns 5 results by default (`num_results`, up to 20). Use `wick_fetch` to read any result in full.
 
 ```
 wick search "rust async runtime"
@@ -110,11 +132,11 @@ wick download "https://v.redd.it/4uofpbxa97rg1" -o ./archive
 
 ### `wick_session`
 
-Clear cookies and session data to start fresh.
+Clear cookies and session data to start fresh (`action: "clear"`).
 
-```
-wick session clear
-```
+### `wick_request_capability`
+
+Lets an agent tell the Wick team about something it needed and Wick couldn't do. Before sending, URLs are reduced to their hostname, and emails, long numbers and key-like strings are removed (best effort). Requests are kept for 30 days.
 
 ## HTTP API
 
@@ -122,7 +144,7 @@ Wick also runs as a local HTTP API server, making it accessible to any tool — 
 
 ```bash
 wick serve --api
-# Wick 0.7.0 + Pro API server running at http://127.0.0.1:8090
+# Wick <version> API server running at http://127.0.0.1:8090
 ```
 
 ```bash
@@ -147,47 +169,30 @@ print(r.json()["content"])  # clean markdown
 
 All endpoints return JSON. [Full API docs](https://getwick.dev/docs.html#api-server).
 
-## 100% anti-bot success rate
+## How well it works
 
-We tested Wick Pro against 25 sites spanning five tiers of protection:
+**Real use, last 30 days** (Wick's anonymous telemetry, to November 29, 2026): of 8,675 fetches across 2,505 sites, 89.6% returned the page. About 3% were blocked (403, 429, 503 or a CAPTCHA). The rest were mostly 404s and network errors. [Live per-site stats](https://getwick.dev/stats.html).
 
-| Protection | Sites | Result |
-|---|---|---|
-| Minimal | Wikipedia, GitHub, Hacker News, ArXiv, NPR | 5/5 |
-| Cloudflare | Stack Overflow, Medium, ESPN, Craigslist, IMDb | 5/5 |
-| Aggressive | NYTimes, Reddit, Amazon, LinkedIn, Indeed, Zillow, Yelp | 7/7 |
-| PerimeterX / Akamai | Glassdoor, Walmart, Target, Best Buy, Pinterest, Instagram, Twitter/X | 7/7 |
-| Very aggressive | Bloomberg | 1/1 |
+**25 bot-protected sites** (November 29, 2026; Wick 0.13.7 on macOS from a home connection). A site passes when Wick returns HTTP 200 with the real page, not a challenge, a block or a sign-in wall.
 
-All running locally with zero cloud dependencies.
+| Protection | Sites | With renderer | Network stack only |
+|---|---|---|---|
+| Minimal | Wikipedia, GitHub, Hacker News, ArXiv, NPR | 5/5 | 5/5 |
+| Cloudflare | Stack Overflow, Medium, ESPN, Craigslist, IMDb | 5/5 | 3/5 |
+| Aggressive | NYTimes, Reddit, Amazon, LinkedIn, Indeed, Zillow, Yelp | 6/7 | 1/7 |
+| PerimeterX / Akamai | Glassdoor, Walmart, Target, Best Buy, Pinterest, Instagram, X | 6/7 | 3/7 |
+| Very aggressive | Bloomberg | 1/1 | 1/1 |
+| **Total** | | **23/25** | **13/25** |
 
-## How Wick compares
+The two misses are sign-in walls: LinkedIn's company page and Instagram's home page show a sign-up page to anyone who isn't logged in. Instagram profile pages, such as `instagram.com/natgeo/`, do return content. "Network stack only" is `render=cronet`, which is what you get without `wick install cef`. Results vary with your IP and over time, as sites change their defenses.
 
-| | Wick | Firecrawl | Bright Data | Browserbase | Playwright MCP |
-|---|---|---|---|---|---|
-| Anti-bot success rate | **100%** | 83% | ~100% | 90% | 0% |
-| Runs locally | Yes | No | No | No | Yes |
-| Crawl / Map | Yes | Yes | No | No | No |
-| Your residential IP | Yes | No | Pooled | Pooled | Yes |
-| Your data stays local | Yes | No | No | No | Yes |
-| Free | Unlimited | 500 pages | 5K req/mo | 1 hr | Free |
-| Pro pricing | [$20/mo flat](https://getwick.dev) | $19-599/mo | Usage-based | $20-99/mo | Free |
+Hosted scraping services (Firecrawl, Bright Data, Browserbase) fetch from their own servers and bill per page or per hour. Wick runs on your machine, from your IP, and is free.
 
 ## Why agents get blocked
 
 Anti-bot systems fingerprint the TLS handshake — the cipher suites, extensions, and ordering that your HTTP client uses. Go, Python, and Node libraries have distinct TLS signatures that Cloudflare and Akamai identify in milliseconds.
 
 Wick uses Chrome's actual network stack (Cronet — the same BoringSSL and HTTP/2 implementation in real Chrome), so the fingerprint is indistinguishable from a real browser. No simulation, no header spoofing — the real thing.
-
-## Wick Pro
-
-For teams that need JavaScript rendering, advanced anti-detection, and access to sites with aggressive bot protection. Pro adds a real Chromium browser engine with stealth patches.
-
-```
-wick pro activate
-```
-
-$20/month flat. No per-request billing. [Learn more at getwick.dev](https://getwick.dev) or [contact us](mailto:hello@getwick.dev).
 
 ## Configure agents to always use Wick
 
@@ -224,4 +229,4 @@ MIT
 
 ---
 
-[getwick.dev](https://getwick.dev) | [Docs](https://getwick.dev/docs.html) | [Blog](https://getwick.dev/blog/wick-0-6-crawl-and-100-percent.html) | [hello@getwick.dev](mailto:hello@getwick.dev)
+[getwick.dev](https://getwick.dev) | [Docs](https://getwick.dev/docs.html) | [Blog](https://getwick.dev/blog/) | [hello@getwick.dev](mailto:hello@getwick.dev)
