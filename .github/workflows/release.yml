@@ -348,6 +348,7 @@ jobs:
           grep -q "^version = \"$V\"$" rust/Cargo.toml || { echo "rust/Cargo.toml is not $V"; fail=1; }
           [ "$(jq -r .version server.json)" = "$V" ] || { echo "server.json version is not $V"; fail=1; }
           [ "$(jq -r '.packages[0].version' server.json)" = "$V" ] || { echo "server.json package version is not $V"; fail=1; }
+          grep -q "^ARG WICK_VERSION=$V$" Dockerfile || { echo "Dockerfile WICK_VERSION is not $V"; fail=1; }
           exit $fail
 
       - name: Write checksums.json from the release assets

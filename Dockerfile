@@ -3,9 +3,14 @@
 # need WICK_VERSION 0.13.6 or later (the first release with that binary).
 #   docker build -t wick .
 #   docker run -i --rm wick            # MCP over stdin/stdout
+#
+# WICK_VERSION is pinned to this commit's release, so an image built from
+# a given commit (as Docker's MCP catalog does) always has the same binary.
+# The release workflow fails if it doesn't match the tag. Pass
+# --build-arg WICK_VERSION=latest for the newest release.
 FROM debian:bookworm-slim
 
-ARG WICK_VERSION=latest
+ARG WICK_VERSION=0.13.9
 # Set by BuildKit to the platform being built (amd64 or arm64).
 ARG TARGETARCH
 RUN apt-get update \
