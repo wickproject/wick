@@ -235,15 +235,23 @@ pub async fn fetch(
     let status = resp.status;
     let body = resp.body;
     let content_type = resp.content_type;
+    // A CAPTCHA is solved for the page that served it, which after a
+    // redirect (example.com -> www.example.com) isn't the requested host;
+    // its cookies are kept for that host, which the retry reaches again.
+    let challenge_url = resp.final_url.unwrap_or_else(|| url.to_string());
 
     // CAPTCHA detection → auto-solve (BYO CapSolver key) or user-in-the-loop.
     if (status == 403 || status == 503) && is_challenge(&body) {
-        // 1. Auto-solve: if CAPSOLVER_API_KEY is set and the CAPTCHA type is supported.
-        if let Some(cap_key) = crate::captcha_auto::load_capsolver_key() {
-            if let Some(detected) = crate::captcha_auto::detect_captcha(&body) {
+        // 1. Auto-solve: if CAPSOLVER_API_KEY is set and the CAPTCHA's
+        //    solution is a cookie the retry can send (DataDome). Only the
+        //    Cronet client sends the CAPTCHA cookie jar.
+        if let Some(cap_key) = crate::captcha_auto::load_capsolver_key().filter(|_| cfg!(feature = "cronet")) {
+            if let Some(detected) = crate::captcha_auto::detect_captcha(&body)
+                .filter(crate::captcha_auto::auto_solvable)
+            {
                 tracing::info!("CAPTCHA detected on {}. Trying auto-solve via CapSolver...", host);
-                match crate::captcha_auto::solve(&cap_key, url, &detected).await {
-                    Ok(_token) => {
+                match crate::captcha_auto::solve(&cap_key, &challenge_url, &detected).await {
+                    Ok(()) => {
                         let retry = match client.get(url).await {
                             Ok(r) => r,
                             Err(e) => {
@@ -283,9 +291,10 @@ pub async fn fetch(
         }
 
         // 2. Interactive fallback: wick-captcha.
-        if captcha::is_available() {
+        // Only the Cronet client sends the cookies the solver collects.
+        if cfg!(feature = "cronet") && captcha::is_available() {
             tracing::info!("CAPTCHA detected on {}. Launching solver...", host);
-            match captcha::solve(url).await {
+            match captcha::solve(&challenge_url).await {
                 Ok(cookies) => {
                     tracing::info!("CAPTCHA solved! Got {} cookies. Retrying request...", cookies.len());
                     let retry = match client.get(url).await {
@@ -1190,6 +1199,15 @@ static CONNECTIVITY_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(Instant,
 /// on worker threads).
 static EFFECTIVE_PROXY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
+/// The proxy fetches use: `--proxy` if given, else `WICK_PROXY`.
+pub fn effective_proxy() -> Option<String> {
+    EFFECTIVE_PROXY
+        .get()
+        .cloned()
+        .flatten()
+        .or_else(|| std::env::var("WICK_PROXY").ok().filter(|s| !s.is_empty()))
+}
+
 /// Record the effective proxy at startup. Idempotent — later calls are no-ops.
 pub fn set_proxy(proxy: Option<&str>) {
     let _ = EFFECTIVE_PROXY.set(proxy.map(|s| s.to_string()));
@@ -1322,6 +1340,7 @@ fn is_challenge(body: &str) -> bool {
         "checking your browser",
         "google.com/recaptcha",
         "hcaptcha.com",
+        "captcha-delivery.com", // DataDome, the one CAPTCHA CapSolver auto-solves
     ]
     .iter()
     .any(|sig| lower.contains(sig))
@@ -1584,6 +1603,12 @@ mod tests {
         assert!(is_data_path(&u("https://example.com/sitemap.XML")));
         assert!(!is_data_path(&u("https://www.reddit.com/r/rust/")));
         assert!(!is_data_path(&u("https://example.com/json")));
+    }
+
+    #[test]
+    fn datadome_block_is_a_captcha_challenge() {
+        let body = r#"<html><body><iframe src="https://geo.captcha-delivery.com/captcha/?initialCid=x&t=fe"></iframe></body></html>"#;
+        assert!(is_challenge(body));
     }
 
     #[test]

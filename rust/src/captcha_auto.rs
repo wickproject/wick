@@ -7,13 +7,32 @@
 //! If no key is configured, Wick falls back to the user-in-the-loop
 //! `captcha::solve` flow where the user clicks through the CAPTCHA manually.
 //!
-//! Supported: Cloudflare Turnstile, reCAPTCHA v2, hCaptcha, DataDome.
+//! Auto-solved: DataDome, whose solution is a cookie: it goes into the
+//! CAPTCHA cookie jar (`captcha::store_cookie`), and the retry sends it.
+//! Turnstile, reCAPTCHA and hCaptcha are detected but not sent to CapSolver:
+//! their solution is a token each site takes back its own way (a form
+//! field, a site-specific endpoint), so a plain retry can't use it and the
+//! user would pay for nothing. The interactive solver and the CEF renderer
+//! handle those.
 
 use anyhow::{bail, Result};
 use serde::Deserialize;
 use std::time::Duration;
 
 const CAPSOLVER_API: &str = "https://api.capsolver.com";
+
+/// CapSolver's API, or `WICK_CAPSOLVER_API` (tests point it at a mock).
+fn api_base() -> String {
+    std::env::var("WICK_CAPSOLVER_API")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| CAPSOLVER_API.to_string())
+}
+
+/// Whether CapSolver's solution for `captcha` can be used on a retry.
+pub fn auto_solvable(captcha: &CaptchaType) -> bool {
+    matches!(captcha, CaptchaType::DataDome { .. })
+}
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const MAX_POLLS: usize = 40; // 40 × 3s = 2 minutes max
 
@@ -167,13 +186,79 @@ fn extract_site_key(html: &str, class_hint: &str) -> Option<String> {
     None
 }
 
-/// Solve a CAPTCHA via CapSolver using the user's own API key.
-/// The user pays CapSolver directly — Wick never sees or proxies the key.
-pub async fn solve(
-    capsolver_key: &str,
-    page_url: &str,
-    captcha: &CaptchaType,
-) -> Result<String> {
+/// Solve a CAPTCHA via CapSolver using the user's own API key, and keep
+/// the cookie it earns for the page's host. The user pays CapSolver
+/// directly — Wick never sees or proxies the key.
+pub async fn solve(capsolver_key: &str, page_url: &str, captcha: &CaptchaType) -> Result<()> {
+    if !auto_solvable(captcha) {
+        bail!("CapSolver's solution for this CAPTCHA type can't be applied on a retry");
+    }
+    solve_with(&api_base(), capsolver_key, page_url, captcha).await
+}
+
+async fn solve_with(api: &str, capsolver_key: &str, page_url: &str, captcha: &CaptchaType) -> Result<()> {
+    let host = url::Url::parse(page_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .ok_or_else(|| anyhow::anyhow!("no host in {page_url}"))?;
+    let cookie = solve_task(api, capsolver_key, page_url, captcha).await?;
+    let (name, value) =
+        parse_set_cookie(&cookie).ok_or_else(|| anyhow::anyhow!("CapSolver returned an unusable cookie"))?;
+    // Kept for the page's exact host: the solver's Domain attribute isn't
+    // trusted (it could name a public suffix such as `.com`).
+    crate::captcha::store_cookie(&host, "/", &name, &value);
+    Ok(())
+}
+
+/// wick's proxy URL in CapSolver's format, `[socks5:]host:port[:user:pass]`.
+/// None for a proxy CapSolver's servers can't reach (loopback, such as an
+/// SSH tunnel on localhost, or a private address) or one it can't parse.
+fn capsolver_proxy(proxy: &str) -> Option<String> {
+    let u = url::Url::parse(proxy).ok()?;
+    let prefix = match u.scheme() {
+        "socks5" | "socks5h" => "socks5:",
+        "http" | "https" => "",
+        _ => return None,
+    };
+    // For a non-special scheme such as socks5, the url crate keeps an IP
+    // literal as an opaque domain string, so parse it here.
+    let host_str = u.host_str()?.trim_start_matches('[').trim_end_matches(']');
+    let reachable = match host_str.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified())
+        }
+        Ok(std::net::IpAddr::V6(ip)) => match ip.to_ipv4_mapped() {
+            Some(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()),
+            // Unique local (fc00::/7) and link-local (fe80::/10) aren't
+            // reachable from CapSolver's servers either.
+            None => !(ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80),
+        },
+        Err(_) => !host_str.eq_ignore_ascii_case("localhost") && !host_str.ends_with(".local"),
+    };
+    if !reachable {
+        return None;
+    }
+    // port_or_known_default: an explicit :80 or :443 on an http(s) proxy
+    // reads as no port; SOCKS still needs one.
+    let mut out = format!("{prefix}{host_str}:{}", u.port_or_known_default()?);
+    if !u.username().is_empty() {
+        let dec = |s: &str| urlencoding::decode(s).map(|c| c.into_owned()).unwrap_or_else(|_| s.to_string());
+        out.push_str(&format!(":{}:{}", dec(u.username()), dec(u.password().unwrap_or(""))));
+    }
+    Some(out)
+}
+
+/// The (name, value) of a DataDome solution cookie,
+/// "datadome=VALUE; Max-Age=...; Domain=.site; Path=/; Secure".
+fn parse_set_cookie(cookie: &str) -> Option<(String, String)> {
+    let (name, value) = cookie.split(';').next()?.trim().split_once('=')?;
+    (!name.is_empty() && !value.is_empty()).then(|| (name.to_string(), value.to_string()))
+}
+
+async fn solve_task(api: &str, capsolver_key: &str, page_url: &str, captcha: &CaptchaType) -> Result<String> {
     let client = reqwest::Client::new();
 
     let task = match captcha {
@@ -196,20 +281,18 @@ pub async fn solve(
             if captcha_url.contains("t=bv") {
                 bail!("DataDome: IP is banned (t=bv). Residential IP required.");
             }
-            let proxy = std::env::var("WICK_PROXY").unwrap_or_default();
+            // DataDome ties its cookie to the user agent and IP, so solve
+            // as the client that will retry: wick's own user agent, through
+            // the proxy wick uses (if any).
+            let proxy = crate::fetch::effective_proxy().unwrap_or_default();
             let mut task = serde_json::json!({
                 "type": "DatadomeSliderTask",
                 "websiteURL": page_url,
                 "captchaUrl": captcha_url,
-                "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+                "userAgent": crate::engine::chrome_user_agent()
             });
-            if !proxy.is_empty() {
-                let proxy_clean = proxy
-                    .trim_start_matches("socks5://")
-                    .trim_start_matches("socks5h://")
-                    .trim_start_matches("http://")
-                    .trim_start_matches("https://");
-                task["proxy"] = serde_json::Value::String(proxy_clean.to_string());
+            if let Some(p) = capsolver_proxy(&proxy) {
+                task["proxy"] = serde_json::Value::String(p);
             }
             task
         },
@@ -217,7 +300,7 @@ pub async fn solve(
 
     // Create task
     let resp: TaskResponse = client
-        .post(format!("{}/createTask", CAPSOLVER_API))
+        .post(format!("{api}/createTask"))
         .json(&serde_json::json!({
             "clientKey": capsolver_key,
             "task": task
@@ -248,7 +331,7 @@ pub async fn solve(
         tokio::time::sleep(POLL_INTERVAL).await;
 
         let result: TaskResponse = client
-            .post(format!("{}/getTaskResult", CAPSOLVER_API))
+            .post(format!("{api}/getTaskResult"))
             .json(&serde_json::json!({
                 "clientKey": capsolver_key,
                 "taskId": task_id
@@ -303,5 +386,79 @@ fn extract_token(solution: &Option<serde_json::Value>, captcha: &CaptchaType) ->
         CaptchaType::DataDome { .. } => {
             sol.get("cookie")?.as_str().map(|s| s.to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_datadome_solution_cookie() {
+        let c = "datadome=AbC~123_x; Max-Age=31536000; Domain=.example.com; Path=/; Secure; SameSite=Lax";
+        assert_eq!(parse_set_cookie(c), Some(("datadome".into(), "AbC~123_x".into())));
+        assert_eq!(parse_set_cookie("noequals; Path=/"), None);
+    }
+
+    #[test]
+    fn proxies_use_capsolvers_format_and_skip_unreachable_ones() {
+        assert_eq!(capsolver_proxy("socks5://user:p%40ss@203.0.113.5:1080").as_deref(), Some("socks5:203.0.113.5:1080:user:p@ss"));
+        assert_eq!(capsolver_proxy("http://proxy.example.com:8080").as_deref(), Some("proxy.example.com:8080"));
+        assert_eq!(capsolver_proxy("http://proxy.example.com:80").as_deref(), Some("proxy.example.com:80"));
+        assert_eq!(capsolver_proxy("https://proxy.example.com").as_deref(), Some("proxy.example.com:443"));
+        assert_eq!(capsolver_proxy("socks5://localhost:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://127.0.0.1:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://192.168.1.10:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://[::1]:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://[fe80::1]:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://[::ffff:192.168.1.10]:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://[2001:db8::5]:1080").as_deref(), Some("socks5:2001:db8::5:1080"));
+        assert_eq!(capsolver_proxy("socks5://proxy.example.com"), None);
+        assert_eq!(capsolver_proxy(""), None);
+    }
+
+    #[test]
+    fn only_datadome_is_sent_to_capsolver() {
+        assert!(auto_solvable(&CaptchaType::DataDome { captcha_url: "x".into() }));
+        assert!(!auto_solvable(&CaptchaType::Turnstile { site_key: "k".into() }));
+        assert!(!auto_solvable(&CaptchaType::ReCaptchaV2 { site_key: "k".into() }));
+        assert!(!auto_solvable(&CaptchaType::HCaptcha { site_key: "k".into() }));
+    }
+
+    /// End to end against a mock CapSolver: the solution cookie lands in
+    /// the CAPTCHA jar for the page's exact host.
+    #[tokio::test]
+    async fn solve_stores_the_datadome_cookie() {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/createTask",
+            post(|| async {
+                Json(serde_json::json!({
+                    "errorId": 0, "status": "ready", "taskId": "t1",
+                    "solution": {"cookie": "datadome=mockvalue123; Max-Age=3600; Domain=.dd-test.example; Path=/; Secure"}
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let captcha = CaptchaType::DataDome { captcha_url: "https://geo.captcha-delivery.com/captcha/?t=fe".into() };
+        solve_with(&format!("http://{addr}"), "test-key", "https://www.dd-test.example/item/1", &captcha)
+            .await
+            .unwrap();
+
+        // Kept for the exact host, despite the cookie's Domain=.dd-test.example.
+        assert_eq!(
+            crate::captcha::cookie_header("www.dd-test.example", "/").as_deref(),
+            Some("datadome=mockvalue123")
+        );
+        assert_eq!(crate::captcha::cookie_header("dd-test.example", "/"), None);
+        assert_eq!(crate::captcha::cookie_header("other.example", "/"), None);
+    }
+
+    #[tokio::test]
+    async fn token_captchas_never_reach_capsolver() {
+        let err = solve("k", "https://x.example/", &CaptchaType::Turnstile { site_key: "s".into() }).await;
+        assert!(err.is_err());
     }
 }

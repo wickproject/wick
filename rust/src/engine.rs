@@ -53,6 +53,7 @@ impl Client {
                 status: resp.status_code,
                 body: resp.text(),
                 content_type: resp.content_type,
+                final_url: resp.final_url,
             };
             drop_if_challenged(sent, resp.status, resp.body.as_bytes());
             Ok(resp)
@@ -68,8 +69,9 @@ impl Client {
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
+            let final_url = (resp.url().as_str() != url).then(|| resp.url().to_string());
             let body = resp.text().await?;
-            Ok(HttpResponse { status, body, content_type })
+            Ok(HttpResponse { status, body, content_type, final_url })
         }
     }
 
@@ -88,11 +90,14 @@ impl Client {
             let host = url_host(&url);
             let sent = https_token(&url);
             let mut headers: Vec<(&str, &str)> = chrome_header_pairs();
-            let cookie = sent.as_ref().map(|(_, t)| format!("aws-waf-token={t}"));
+            let cookie = cookie_for_hop(&url, sent.as_ref().map(|(_, t)| t.as_str()));
             if let Some(c) = cookie.as_deref() {
                 headers.push(("Cookie", c));
             }
-            let mut resp = self.engine.get_pinned(&url, &headers, host.as_deref()).await?;
+            // With CAPTCHA cookies for this host, which are path-scoped,
+            // stop at every redirect so each hop gets its own selection.
+            let path_scoped = host.as_deref().is_some_and(crate::captcha::has_cookies);
+            let mut resp = self.engine.get_pinned(&url, &headers, host.as_deref(), path_scoped).await?;
             match resp.stopped_redirect.take() {
                 Some(loc) => {
                     redirected = true;
@@ -147,6 +152,8 @@ pub struct HttpResponse {
     pub status: u16,
     pub body: String,
     pub content_type: Option<String>,
+    /// Where the request ended up after redirects, if it was redirected.
+    pub final_url: Option<String>,
 }
 
 pub struct RawResponse {
@@ -169,6 +176,25 @@ fn https_token(url: &str) -> Option<(String, String)> {
     let host = u.host_str()?.to_string();
     let token = crate::waf_token::token_for(&host)?;
     Some((host, token))
+}
+
+/// The Cookie header for one request: the host's AWS WAF token and any
+/// cookies a CAPTCHA solve earned for it, sent only over https (they are
+/// Secure cookies in a browser).
+#[cfg(feature = "cronet")]
+fn cookie_for_hop(url: &str, waf_token: Option<&str>) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    if u.scheme() != "https" {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(t) = waf_token {
+        parts.push(format!("aws-waf-token={t}"));
+    }
+    if let Some(c) = u.host_str().and_then(|h| crate::captcha::cookie_header(h, u.path())) {
+        parts.push(c);
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// The site challenged a request that carried its token: the token
@@ -248,4 +274,24 @@ fn chrome_headers_reqwest() -> reqwest::header::HeaderMap {
     h.insert("Sec-Fetch-User", HeaderValue::from_static("?1"));
     h.insert("Upgrade-Insecure-Requests", HeaderValue::from_static("1"));
     h
+}
+
+#[cfg(all(test, feature = "cronet"))]
+mod tests {
+    /// Network test: run with `cargo test --features cronet -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn captcha_cookies_reach_the_site_over_https_only() {
+        crate::captcha::store_cookie("httpbin.org", "/", "datadome", "netcheck42");
+        let client = super::Client::new(None).unwrap();
+        let https = client.get("https://httpbin.org/headers").await.unwrap();
+        assert!(https.body.contains("datadome=netcheck42"), "{}", https.body);
+        let http = client.get("http://httpbin.org/headers").await.unwrap();
+        assert!(!http.body.contains("netcheck42"), "{}", http.body);
+        // A path-scoped cookie is chosen per hop: /redirect-to has no match,
+        // the /headers it redirects to does.
+        crate::captcha::store_cookie("httpbin.org", "/headers", "scoped", "pathcheck7");
+        let r = client.get("https://httpbin.org/redirect-to?url=%2Fheaders").await.unwrap();
+        assert!(r.body.contains("scoped=pathcheck7"), "{}", r.body);
+    }
 }

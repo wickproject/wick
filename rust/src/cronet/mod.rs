@@ -59,20 +59,21 @@ impl Engine {
     }
 
     /// Make an HTTP GET request. A redirect that leaves the request's scheme and host
-    /// (`pin_host`) isn't followed: the response comes back with
-    /// `stopped_redirect` set, so the caller can choose headers (a Cookie)
-    /// for the new origin.
+    /// (`pin_host`) isn't followed, nor, with `stop_every_redirect`, any
+    /// redirect: the response comes back with `stopped_redirect` set, so
+    /// the caller can choose headers (a Cookie) for the new URL.
     pub async fn get_pinned(
         &self,
         url: &str,
         headers: &[(&str, &str)],
         pin_host: Option<&str>,
+        stop_every_redirect: bool,
     ) -> Result<Response> {
         let (tx, rx) = oneshot::channel();
 
         // All raw pointer work happens synchronously before the await.
         // Cronet callbacks own cleanup of request/callback/state after Start.
-        self.start_request(url, headers, pin_host, tx)?;
+        self.start_request(url, headers, pin_host, stop_every_redirect, tx)?;
 
         // Only the receiver crosses the await boundary — it's Send.
         rx.await.map_err(|_| anyhow::anyhow!("request cancelled"))?
@@ -83,6 +84,7 @@ impl Engine {
         url: &str,
         headers: &[(&str, &str)],
         pin_host: Option<&str>,
+        stop_every_redirect: bool,
         tx: oneshot::Sender<Result<Response>>,
     ) -> Result<()> {
         let state = Box::new(RequestState {
@@ -99,6 +101,7 @@ impl Engine {
                 (scheme, h.to_ascii_lowercase())
             }),
             stopped_redirect: Mutex::new(None),
+            stop_every_redirect,
         });
         let state_ptr = Box::into_raw(state) as *mut c_void;
 
@@ -203,6 +206,9 @@ struct RequestState {
     /// (scheme, host) a pinned request must stay on.
     pin_host: Option<(String, String)>,
     stopped_redirect: Mutex<Option<String>>,
+    /// Stop at any redirect, not only one that leaves the origin: the
+    /// request's cookies depend on the path.
+    stop_every_redirect: bool,
 }
 
 fn get_state(callback: ffi::Cronet_UrlRequestCallbackPtr) -> &'static RequestState {
@@ -248,7 +254,7 @@ unsafe extern "C" fn on_redirect_received(
                 .is_some_and(|u| {
                     u.scheme() == scheme && u.host_str().is_some_and(|h| h.eq_ignore_ascii_case(host))
                 });
-            if !same_origin {
+            if !same_origin || state.stop_every_redirect {
                 *state.stopped_redirect.lock().unwrap() = Some(loc);
                 ffi::Cronet_UrlRequest_Cancel(request);
                 return;

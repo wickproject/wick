@@ -8,7 +8,7 @@
 //! expires, so later fetches send it over Cronet: about 1 s instead of a
 //! 7 s render.
 //!
-//! The renderer (protocol v4-waf-token) appends the token and the host of
+//! The renderer (since protocol v4-waf-token) appends the token and the host of
 //! the page it ended on to its DOM dump as
 //! `<!--wick-aws-waf-token:TOKEN@HOST-->`; `cef.rs` strips it and calls
 //! [`take_from_render`]. `engine.rs` sends the cookie on Cronet requests to
@@ -121,6 +121,12 @@ fn parse_trailer(html: &mut String, requested_host: &str) -> Option<(String, Str
 
 /// Save `token` for `host`. Returns whether it is saved (false without a
 /// real HOME, or if the file can't be written).
+/// Keep an `aws-waf-token` a CAPTCHA solve earned for `host`, so this
+/// store stays the only source of that cookie. Returns whether it was kept.
+pub(crate) fn store_solved(host: &str, token: &str) -> bool {
+    cfg!(feature = "cronet") && valid_token(token) && valid_host(host) && store(host, token)
+}
+
 fn store(host: &str, token: &str) -> bool {
     let mut saved = false;
     with_tokens(|map| {
