@@ -76,13 +76,22 @@ pub fn detect(content_type: Option<&str>, urls: &[&url::Url], bytes: &[u8]) -> O
     if labeled.is_none() && !generic(&mime) {
         return None;
     }
-    if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
-        return Some(Kind::Pdf);
-    }
+    // Containers first: one can hold a PDF, whose marker may then be near
+    // the start.
+    let ooxml_label = labeled.filter(|k| matches!(k, Kind::Docx | Kind::Xlsx | Kind::Pptx));
+    // Over the size limit, `convert` refuses the file without parsing it,
+    // so neither does this.
+    let parse = bytes.len() <= MAX_BYTES;
     if bytes.starts_with(b"PK\x03\x04") {
+        if !parse {
+            return ooxml_label;
+        }
         // The package's own main part: a file embedded in it (an .xlsx
         // chart in a .pptx) is one entry, its parts aren't.
-        let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+        let Ok(zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+            // A broken file labeled as Office: converting it reports why.
+            return ooxml_label;
+        };
         return [
             ("word/document.xml", Kind::Docx),
             ("xl/workbook.xml", Kind::Xlsx),
@@ -90,11 +99,13 @@ pub fn detect(content_type: Option<&str>, urls: &[&url::Url], bytes: &[u8]) -> O
         ]
         .into_iter()
         .find(|(name, _)| zip.index_for_name(name).is_some())
-        .map(|(_, k)| k);
+        .map(|(_, k)| k)
+        .or(ooxml_label);
     }
     if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
         // A stream at the root: an embedded object's sit in its storage.
-        if let Ok(cfb) = office_oxide::cfb::CfbReader::new(std::io::Cursor::new(bytes)) {
+        let cfb = parse.then(|| office_oxide::cfb::CfbReader::new(std::io::Cursor::new(bytes)));
+        if let Some(Ok(cfb)) = cfb {
             let root = [
                 ("WordDocument", Kind::Doc),
                 ("Workbook", Kind::Xls),
@@ -116,6 +127,9 @@ pub fn detect(content_type: Option<&str>, urls: &[&url::Url], bytes: &[u8]) -> O
             "ppt" => Some(Kind::Ppt),
             _ => None,
         });
+    }
+    if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
+        return Some(Kind::Pdf);
     }
     None
 }
@@ -383,6 +397,32 @@ mod tests {
         // A workbook with a Word document embedded in its object pool.
         let xls = ole_with(&["ObjectPool/_1234/WordDocument", "Workbook"]);
         assert_eq!(detect(bin, &[&u], &xls), Some(Kind::Xls));
+    }
+
+    #[test]
+    fn a_pdf_inside_a_document_doesnt_make_it_a_pdf() {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        w.start_file("word/embeddings/a.pdf", opts).unwrap();
+        w.write_all(b"%PDF-1.7 ...").unwrap();
+        w.start_file("word/document.xml", opts).unwrap();
+        let docx = w.finish().unwrap().into_inner();
+        assert!(docx[..1024.min(docx.len())].windows(5).any(|x| x == b"%PDF-"));
+        assert_eq!(detect(None, &[&url("https://x.org/f")], &docx), Some(Kind::Docx));
+    }
+
+    #[tokio::test]
+    async fn a_broken_office_file_is_reported_not_decoded() {
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        let broken = b"PK\x03\x04 truncated, no central directory";
+        let u = url("https://x.org/report");
+        assert_eq!(detect(Some(docx), &[&u], broken), Some(Kind::Docx));
+        let err = convert(Kind::Docx, broken.to_vec(), Format::Markdown).await.err().unwrap();
+        assert!(err.to_string().contains("Word document couldn't be read"), "{err}");
+        // An unlabeled broken ZIP isn't claimed.
+        assert_eq!(detect(None, &[&u], broken), None);
     }
 
     #[test]
