@@ -47,6 +47,7 @@ Wick adapts per-host. The `strategy` field in telemetry / output is one of:
 - `captcha-auto` — Cronet hit a CAPTCHA, solved automatically via the user's CapSolver API key (`CAPSOLVER_API_KEY` env var).
 - `captcha-interactive` — Cronet hit a CAPTCHA, solved by the user via the wick-captcha popup.
 - `cronet-blocked` / `cef_timeout` / `cronet-transport-error` — terminal failures, recorded so future fetches pick a different path.
+- `cronet-js-shell` — Cronet got a JavaScript-only shell or a bot challenge served as a success (e.g. AWS WAF's HTTP 202), and no CEF render replaced it. Counted as a failure.
 
 The local site_cache (`~/.wick/site-cache.json`) remembers the winning strategy per host, so the second fetch of `nytimes.com` skips straight to whichever path worked last time.
 

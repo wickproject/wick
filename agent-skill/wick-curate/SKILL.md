@@ -58,10 +58,11 @@ priority order:
    ```bash
    wick fetch --render cef --wait-for-selector 'article' --json <url>
    ```
-3. **URL rewrite.** Some sites have a lighter endpoint that isn't bot-walled
-   (the built-in `www.reddit.com → old.reddit.com` rewrite is the canonical
-   example). If you find one, it belongs in `fetch.rs`'s rewrite list, not a
-   rule — open a PR.
+3. **URL rewrite.** Some sites have a lighter endpoint that isn't bot-walled.
+   Wick used to rewrite `www.reddit.com` to `old.reddit.com`, until old Reddit
+   started requiring sign-in in 2026. Check that the endpoint works without an
+   account. If you find one, a rewrite belongs in `fetch.rs` (in both `fetch`
+   and `fetch_html`), not in a rule — open a PR.
 4. **CEF + residential.** A DataDome-class site (e.g. `apkpure` — failed every
    cell) typically needs *both* a real browser and a clean IP. The SOCKS
    harness can't test this combination (`--proxy` routes Cronet, not CEF — CEF

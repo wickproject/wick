@@ -99,22 +99,6 @@ pub async fn fetch(
 
     let host = parsed.host_str().ok_or_else(|| anyhow::anyhow!("missing host"))?;
 
-    // Rewrite www.reddit.com → old.reddit.com for better content extraction.
-    if host == "www.reddit.com" || host == "reddit.com" {
-        let old_url = url
-            .replace("://www.reddit.com", "://old.reddit.com")
-            .replace("://reddit.com", "://old.reddit.com");
-        return Box::pin(fetch(
-            client,
-            &old_url,
-            format,
-            respect_robots,
-            render,
-            wait_for_selector,
-        ))
-        .await;
-    }
-
     // robots.txt check. Not a "strategy" outcome — don't tag as telemetry.
     if respect_robots && !robots::check(client, url).await {
         return Ok(FetchResult {
@@ -183,8 +167,14 @@ pub async fn fetch(
             );
         }
     }
+    // Data files skip a CEF-first rule (Chromium would turn them into its
+    // viewer's HTML), and never update the host's cached strategy, which is
+    // about its pages.
+    let data_path = is_data_path(&parsed);
+    let cache_host = if data_path { None } else { Some(host) };
     let cef_first = render == RenderMode::Cef
         || (render == RenderMode::Auto
+            && !data_path
             && should_use_cef_first(
                 rule.as_ref().map(|r| r.render.as_str()),
                 cached.as_ref().map(|s| s.strategy.as_str()),
@@ -197,7 +187,7 @@ pub async fn fetch(
                 let extracted = extract::extract(&html, &parsed, format)?;
                 let content = append_media(&extracted.content, &html, &parsed);
                 let timing_ms = start.elapsed().as_millis() as u64;
-                site_cache::record(host, "cef", false, timing_ms);
+                record_strategy(cache_host, "cef", false, timing_ms);
                 analytics::report_fetch(FetchEvent {
                     host, strategy: "cef", escalated_from: None,
                     ok: true, status: 200, timing_ms,
@@ -215,13 +205,13 @@ pub async fn fetch(
                 // Forced CEF: surface the failure rather than silently
                 // falling through to a transport the caller said not to use.
                 if render == RenderMode::Cef {
-                    site_cache::record(host, "cef_timeout", false, timing_ms);
+                    record_strategy(cache_host, "cef_timeout", false, timing_ms);
                     return Err(anyhow::anyhow!("CEF renderer failed: {}", e));
                 }
                 tracing::warn!("CEF renderer failed: {}. Falling back to Cronet.", e);
                 // Mark this host as cef_timeout so the next fetch won't pay
                 // the CEF-first cost again until cef succeeds and overwrites it.
-                site_cache::record(host, "cef_timeout", false, timing_ms);
+                record_strategy(cache_host, "cef_timeout", false, timing_ms);
                 // Fall through to Cronet.
             }
         }
@@ -273,7 +263,7 @@ pub async fn fetch(
                             // CAPTCHA might be gone or the cookies might
                             // persist on the next visit. Telemetry tags
                             // it as captcha-auto for our analysis.
-                            site_cache::record(host, "cronet", false, timing_ms);
+                            record_strategy(cache_host, "cronet", false, timing_ms);
                             analytics::report_fetch(FetchEvent {
                                 host, strategy: "captcha-auto",
                                 escalated_from: Some("cronet"),
@@ -314,7 +304,7 @@ pub async fn fetch(
                     if retry.status < 400 {
                         let extracted = extract::extract(&retry.body, &parsed, format)?;
                         // Cache the underlying transport, not the CAPTCHA flow.
-                        site_cache::record(host, "cronet", false, timing_ms);
+                        record_strategy(cache_host, "cronet", false, timing_ms);
                         analytics::report_fetch(FetchEvent {
                             host, strategy: "captcha-interactive",
                             escalated_from: Some("cronet"),
@@ -386,7 +376,7 @@ pub async fn fetch(
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            site_cache::record(host, "cef", false, timing_ms);
+            record_strategy(cache_host, "cef", false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-cronet",
                 escalated_from: Some("cronet"),
@@ -474,7 +464,7 @@ pub async fn fetch(
     // newlines and gets every `#`, `*` and `_` backslash-escaped.
     if is_plain_text(content_type.as_deref()) {
         let timing_ms = start.elapsed().as_millis() as u64;
-        site_cache::record(host, "cronet", false, timing_ms);
+        record_strategy(cache_host, "cronet", false, timing_ms);
         analytics::report_fetch(FetchEvent {
             host, strategy: "cronet", escalated_from,
             ok: true, status, timing_ms,
@@ -496,7 +486,7 @@ pub async fn fetch(
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            site_cache::record(host, "cef", false, timing_ms);
+            record_strategy(cache_host, "cef", false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-js-shell",
                 escalated_from: Some("cronet"),
@@ -531,12 +521,27 @@ pub async fn fetch(
         } else {
             content.push_str(CEF_NEEDED_HINT);
         }
+    } else if js_shell && render != RenderMode::Cronet {
+        content.push_str(
+            "\n\n---\n*Note: this page returned a JavaScript-only shell or a bot \
+             challenge, and Wick couldn't render it in Chromium (CEF) this time.*\n",
+        );
+    } else if js_shell {
+        content.push_str(
+            "\n\n---\n*Note: this page returned a JavaScript-only shell or a bot \
+             challenge. render='cronet' skips the Chromium renderer that could \
+             load it.*\n",
+        );
     }
     let timing_ms = start.elapsed().as_millis() as u64;
-    site_cache::record(host, "cronet", false, timing_ms);
+    // A shell isn't the page: don't teach the cache that Cronet works here,
+    // and don't count it as a success.
+    if !js_shell {
+        record_strategy(cache_host, "cronet", false, timing_ms);
+    }
     analytics::report_fetch(FetchEvent {
-        host, strategy: "cronet", escalated_from,
-        ok: true, status, timing_ms,
+        host, strategy: if js_shell { "cronet-js-shell" } else { "cronet" }, escalated_from,
+        ok: !js_shell, status, timing_ms,
     });
     Ok(FetchResult {
         content, title: extracted.title,
@@ -973,16 +978,6 @@ pub async fn fetch_html(
 
     let host = parsed.host_str().ok_or_else(|| anyhow::anyhow!("missing host"))?;
 
-    // Mirror fetch()'s Reddit rewrite so `wick crawl` doesn't land on
-    // new-reddit's challenge wall when fetch() would have taken the
-    // old-reddit happy path.
-    if host == "www.reddit.com" || host == "reddit.com" {
-        let old_url = url
-            .replace("://www.reddit.com", "://old.reddit.com")
-            .replace("://reddit.com", "://old.reddit.com");
-        return Box::pin(fetch_html(client, &old_url, respect_robots)).await;
-    }
-
     if respect_robots && !robots::check(client, url).await {
         return Ok(FetchHtmlResult {
             html: String::new(), url: url.to_string(), status_code: 0,
@@ -1344,8 +1339,31 @@ fn is_js_required_shell(body: &str) -> bool {
         "this site requires javascript",
         "enable javascript to see google maps",          // Google Maps
         "when you have eliminated the javascript",       // Google "Sherlock" variant — Maps and a few others
+        "we need to verify that you're not a robot",     // AWS WAF challenge (IMDb, Amazon), served as HTTP 202
+        "we need to verify that you’re not a robot",     // AWS WAF (curly apostrophe)
     ];
-    SIGNALS.iter().any(|s| lower.contains(s))
+    // Reddit's proof-of-work page: a script fills a "solution" field and
+    // submits the form. Requiring Reddit's static-asset host keeps other
+    // pages that read a form field of that name from matching.
+    let reddit_pow = lower.contains("nameditem(\"solution\")") && lower.contains("redditstatic.com");
+    reddit_pow || SIGNALS.iter().any(|s| lower.contains(s))
+}
+
+fn record_strategy(host: Option<&str>, strategy: &str, needs_residential: bool, time_ms: u64) {
+    if let Some(host) = host {
+        site_cache::record(host, strategy, needs_residential, time_ms);
+    }
+}
+
+/// A URL whose path names a data file (Reddit's `.json` listings, RSS and
+/// Atom feeds, sitemaps). A curated or cached CEF-first rule is for the
+/// site's pages; rendering a data file in Chromium would turn it into its
+/// viewer's HTML.
+fn is_data_path(u: &url::Url) -> bool {
+    let path = u.path().to_ascii_lowercase();
+    [".json", ".rss", ".xml", ".atom", ".txt", ".csv"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
 }
 
 /// Decide whether to try CEF first, consulting the curated rule (highest
@@ -1496,6 +1514,45 @@ mod tests {
             <a href="..." target="_blank">Enable JavaScript to see Google Maps.</a>
             </div></div>"#;
         assert!(is_js_required_shell(body));
+    }
+
+    #[test]
+    fn js_shell_detects_aws_waf_challenge() {
+        // IMDb and Amazon serve this as HTTP 202, which isn't an error, so
+        // without the signal Wick returned the challenge as the page.
+        let body = r#"<script src="https://x.token.awswaf.com/x/challenge.js"></script>
+            <noscript><h1>JavaScript is disabled</h1>
+            In order to continue, we need to verify that you're not a robot.
+            This requires JavaScript.</noscript>"#;
+        assert!(is_js_required_shell(body));
+    }
+
+    #[test]
+    fn js_shell_detects_reddit_proof_of_work() {
+        let body = r#"<link href="https://www.redditstatic.com/shreddit/assets/favicon/64x64.png" rel="icon">
+            <title>
+              Reddit
+            </title><script>document.addEventListener("DOMContentLoaded",
+            async function(){var e=document.forms[0];e.elements.namedItem("solution").value=n,
+            e.requestSubmit()},{once:!0});</script><main><div class='logo'></div></main>"#;
+        assert!(is_js_required_shell(body));
+    }
+
+    #[test]
+    fn js_shell_ignores_other_solution_fields() {
+        let body = r#"<title>Puzzle 12</title><script>
+            form.elements.namedItem("solution").value = answer;</script>"#;
+        assert!(!is_js_required_shell(body));
+    }
+
+    #[test]
+    fn data_paths_skip_cef_first() {
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        assert!(is_data_path(&u("https://www.reddit.com/r/rust/.json")));
+        assert!(is_data_path(&u("https://www.reddit.com/r/rust/.rss?limit=5")));
+        assert!(is_data_path(&u("https://example.com/sitemap.XML")));
+        assert!(!is_data_path(&u("https://www.reddit.com/r/rust/")));
+        assert!(!is_data_path(&u("https://example.com/json")));
     }
 
     #[test]
