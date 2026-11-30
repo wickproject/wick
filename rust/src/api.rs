@@ -33,6 +33,7 @@ pub struct FetchParams {
     respect_robots: Option<bool>,
     render: Option<String>,
     wait_for_selector: Option<String>,
+    main_content: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +44,7 @@ pub struct CrawlParams {
     format: Option<String>,
     respect_robots: Option<bool>,
     path_filter: Option<String>,
+    main_content: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +146,7 @@ async fn handle_fetch(
         respect_robots,
         render,
         wait_for_selector,
+        params.main_content.unwrap_or(true),
     )
     .await
     {
@@ -172,6 +175,7 @@ async fn handle_crawl(
         format,
         respect_robots: params.respect_robots.unwrap_or(true),
         path_filter: params.path_filter,
+        main_content: params.main_content.unwrap_or(true),
     };
 
     match crawl::crawl(&state.client, &params.url, options).await {

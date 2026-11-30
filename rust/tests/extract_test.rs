@@ -1,5 +1,3 @@
-use std::str::FromStr;
-
 // We can't import from the binary crate directly in integration tests,
 // so we test the underlying libraries the same way the code uses them.
 
@@ -26,17 +24,6 @@ const TEST_HTML: &str = r#"<!DOCTYPE html>
 <footer>Copyright 2026</footer>
 </body>
 </html>"#;
-
-#[test]
-fn test_readability_extracts_article() {
-    let url = url::Url::from_str("https://example.com/article").unwrap();
-    let mut cursor = std::io::Cursor::new(TEST_HTML.as_bytes());
-    let product = readability::extractor::extract(&mut cursor, &url).unwrap();
-
-    assert!(!product.title.is_empty(), "should extract a title");
-    assert!(!product.content.is_empty(), "should extract content HTML");
-    assert!(!product.text.is_empty(), "should extract text content");
-}
 
 #[test]
 fn test_html_to_markdown_basic() {
@@ -74,24 +61,5 @@ fn test_html_to_markdown_links() {
         md.contains("[click](https://example.com)"),
         "should produce markdown link, got: {}",
         md
-    );
-}
-
-#[test]
-fn test_readability_strips_nav_footer() {
-    let url = url::Url::from_str("https://example.com/article").unwrap();
-    let mut cursor = std::io::Cursor::new(TEST_HTML.as_bytes());
-    let product = readability::extractor::extract(&mut cursor, &url).unwrap();
-
-    // Readability should strip nav and footer, keeping the article
-    assert!(
-        product.text.contains("test paragraph"),
-        "should keep article content"
-    );
-    // Nav might or might not be stripped depending on readability heuristics,
-    // but the article content should definitely be there
-    assert!(
-        product.text.contains("bold"),
-        "should keep inline formatted text"
     );
 }

@@ -84,6 +84,7 @@ pub async fn fetch(
     respect_robots: bool,
     render: RenderMode,
     wait_for_selector: Option<&str>,
+    main_content: bool,
 ) -> Result<FetchResult> {
     let start = Instant::now();
     analytics::ping("fetch");
@@ -184,7 +185,7 @@ pub async fn fetch(
     if cef_first {
         match cef_render_with_retry(url, effective_selector, use_residential).await {
             Ok(html) => {
-                let extracted = extract::extract(&html, &parsed, format)?;
+                let extracted = extract::extract(&html, &parsed, format, main_content)?;
                 let content = append_media(&extracted.content, &html, &parsed);
                 let timing_ms = start.elapsed().as_millis() as u64;
                 record_strategy(cache_host, cef_success_strategy(host), false, timing_ms);
@@ -265,7 +266,7 @@ pub async fn fetch(
                             }
                         };
                         if retry.status < 400 {
-                            let extracted = extract::extract(&retry.body, &parsed, format)?;
+                            let extracted = extract::extract(&retry.body, &parsed, format, main_content)?;
                             let timing_ms = start.elapsed().as_millis() as u64;
                             // Underlying transport is still Cronet — the
                             // CAPTCHA might be gone or the cookies might
@@ -311,7 +312,7 @@ pub async fn fetch(
                     };
                     let timing_ms = start.elapsed().as_millis() as u64;
                     if retry.status < 400 {
-                        let extracted = extract::extract(&retry.body, &parsed, format)?;
+                        let extracted = extract::extract(&retry.body, &parsed, format, main_content)?;
                         // Cache the underlying transport, not the CAPTCHA flow.
                         record_strategy(cache_host, "cronet", false, timing_ms);
                         analytics::report_fetch(FetchEvent {
@@ -385,7 +386,7 @@ pub async fn fetch(
     let waf_405 = status == 405 && crate::waf_token::is_challenge(status, body.as_bytes());
     if (is_block_status(status) || waf_405) && escalated_from.is_none() {
         if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential).await {
-            let extracted = extract::extract(&html, &parsed, format)?;
+            let extracted = extract::extract(&html, &parsed, format, main_content)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
             record_strategy(cache_host, cef_success_strategy(host), false, timing_ms);
@@ -495,7 +496,7 @@ pub async fn fetch(
     let js_shell = is_js_required_shell(&body);
     if escalated_from.is_none() && js_shell {
         if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential).await {
-            let extracted = extract::extract(&html, &parsed, format)?;
+            let extracted = extract::extract(&html, &parsed, format, main_content)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
             record_strategy(cache_host, cef_success_strategy(host), false, timing_ms);
@@ -514,7 +515,7 @@ pub async fn fetch(
         // hint below tells them they can install later.
     }
 
-    let extracted = extract::extract(&body, &parsed, format)?;
+    let extracted = extract::extract(&body, &parsed, format, main_content)?;
     let mut content = append_media(&extracted.content, &body, &parsed);
     // JS-required shell + still no CEF: tell the user this is the case
     // so they don't think Wick is silently truncating. Re-check

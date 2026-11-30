@@ -75,6 +75,9 @@ enum Command {
         /// Ignore robots.txt restrictions
         #[arg(long)]
         no_robots: bool,
+        /// Keep the whole page instead of only its main content
+        #[arg(long)]
+        full_page: bool,
         /// Emit one structured JSON line ({url, status_code, timing_ms,
         /// content_bytes, title}) instead of page content. content_bytes is
         /// the extracted-content size (a block/challenge shell extracts to
@@ -107,6 +110,9 @@ enum Command {
         /// Ignore robots.txt restrictions
         #[arg(long)]
         no_robots: bool,
+        /// Keep each whole page instead of only its main content
+        #[arg(long)]
+        full_page: bool,
     },
     /// Discover all URLs on a website
     Map {
@@ -228,6 +234,7 @@ async fn main() -> Result<()> {
             render,
             wait_for_selector,
             no_robots,
+            full_page,
             json,
         } => {
             let client = engine::Client::new(proxy)?;
@@ -262,6 +269,8 @@ async fn main() -> Result<()> {
                 !no_robots,
                 render_mode,
                 selector,
+                // The probe harness's content_bytes is a whole-page signal.
+                !full_page && !json,
             )
             .await?;
 
@@ -296,6 +305,7 @@ async fn main() -> Result<()> {
             max_pages,
             path_filter,
             no_robots,
+            full_page,
         } => {
             let client = engine::Client::new(proxy)?;
             let options = crawl::CrawlOptions {
@@ -304,6 +314,7 @@ async fn main() -> Result<()> {
                 format: extract::Format::Markdown,
                 respect_robots: !no_robots,
                 path_filter,
+                main_content: !full_page,
             };
             let result = crawl::crawl(&client, &url, options).await?;
             let host = url::Url::parse(&url)

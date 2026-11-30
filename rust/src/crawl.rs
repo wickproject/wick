@@ -20,6 +20,8 @@ pub struct CrawlOptions {
     pub format: Format,
     pub respect_robots: bool,
     pub path_filter: Option<String>,
+    /// Keep only each page's main content (see `extract::main_html`).
+    pub main_content: bool,
 }
 
 pub struct CrawlPage {
@@ -108,7 +110,7 @@ pub async fn crawl(
 
         // Extract content + detect media (same as wick_fetch pipeline)
         let page_url = Url::parse(&url).unwrap_or(parsed.clone());
-        let extracted = extract::extract(&html_result.html, &page_url, options.format)
+        let extracted = extract::extract(&html_result.html, &page_url, options.format, options.main_content)
             .unwrap_or(extract::Extracted {
                 content: String::new(),
                 title: None,
@@ -119,7 +121,11 @@ pub async fn crawl(
 
         // Cap per-page content at 10K chars
         let content = if with_media.len() > 10_000 {
-            let mut truncated = with_media[..10_000].to_string();
+            let mut cut = 10_000;
+            while !with_media.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let mut truncated = with_media[..cut].to_string();
             truncated.push_str("\n\n[... truncated]");
             truncated
         } else {
