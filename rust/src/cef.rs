@@ -97,7 +97,11 @@ fn render_blocking(url: &str, opts: &RenderOptions) -> Result<String> {
     let mut html_buf = vec![0u8; byte_count];
     proc.stdout.read_exact(&mut html_buf)?;
 
-    Ok(String::from_utf8_lossy(&html_buf).into_owned())
+    let mut html = String::from_utf8_lossy(&html_buf).into_owned();
+    if let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)) {
+        crate::waf_token::take_from_render(&mut html, &host);
+    }
+    Ok(html)
 }
 
 fn ensure_daemon(use_residential: bool) -> Result<()> {
@@ -331,6 +335,18 @@ pub fn renderer_dir() -> Option<PathBuf> {
 #[cfg(target_os = "linux")]
 fn xvfb_running() -> bool {
     std::os::unix::net::UnixStream::connect("/tmp/.X11-unix/X99").is_ok()
+}
+
+/// The protocol marker the current renderer source carries (renderer.m,
+/// renderer_linux.c). A renderer without it predates AWS WAF token reuse.
+const RENDERER_PROTOCOL: &[u8] = b"WICK_RENDERER_PROTOCOL=v4-waf-token";
+
+/// True when an installed renderer is older than this wick's renderer
+/// protocol (`wick install cef` updates it).
+pub(crate) fn renderer_outdated() -> bool {
+    let Ok(path) = find_renderer() else { return false };
+    let Ok(bin) = std::fs::read(path) else { return false };
+    !bin.windows(RENDERER_PROTOCOL.len()).any(|w| w == RENDERER_PROTOCOL)
 }
 
 fn find_renderer() -> Result<PathBuf> {

@@ -46,9 +46,26 @@ impl Client {
     }
 
     pub async fn get(&self, url: &str) -> Result<HttpResponse> {
+        let host = url_host(url);
+        let waf_cookie = host.as_deref().and_then(crate::waf_token::cookie_for);
+        let resp = self.get_inner(url, waf_cookie.as_deref()).await?;
+        // The site challenged a request that carried its token: the token
+        // expired. Drop it so the caller's escalation to CEF earns a new one.
+        if waf_cookie.is_some() && crate::waf_token::is_challenge(&resp.body) {
+            if let Some(h) = host.as_deref() {
+                crate::waf_token::forget(h);
+            }
+        }
+        Ok(resp)
+    }
+
+    async fn get_inner(&self, url: &str, cookie: Option<&str>) -> Result<HttpResponse> {
         #[cfg(feature = "cronet")]
         {
-            let headers = chrome_header_pairs();
+            let mut headers: Vec<(&str, &str)> = chrome_header_pairs();
+            if let Some(c) = cookie {
+                headers.push(("Cookie", c));
+            }
             let resp = self.engine.get(url, &headers).await?;
             Ok(HttpResponse {
                 status: resp.status_code,
@@ -58,7 +75,11 @@ impl Client {
         }
         #[cfg(not(feature = "cronet"))]
         {
-            let resp = self.inner.get(url).send().await?;
+            let mut req = self.inner.get(url);
+            if let Some(c) = cookie {
+                req = req.header(reqwest::header::COOKIE, c);
+            }
+            let resp = req.send().await?;
             let status = resp.status().as_u16();
             let content_type = resp
                 .headers()
@@ -74,9 +95,13 @@ impl Client {
     /// UTF-8 decoding or extraction. Used by the `--format raw` path
     /// for binary content (PDFs, archives, images, etc.).
     pub async fn get_bytes(&self, url: &str) -> Result<RawResponse> {
+        let waf_cookie = url_host(url).as_deref().and_then(crate::waf_token::cookie_for);
         #[cfg(feature = "cronet")]
         {
-            let headers = chrome_header_pairs();
+            let mut headers: Vec<(&str, &str)> = chrome_header_pairs();
+            if let Some(c) = waf_cookie.as_deref() {
+                headers.push(("Cookie", c));
+            }
             let resp = self.engine.get(url, &headers).await?;
             let final_url = resp.final_url.filter(|f| {
                 match (url::Url::parse(url), url::Url::parse(f)) {
@@ -92,7 +117,11 @@ impl Client {
         }
         #[cfg(not(feature = "cronet"))]
         {
-            let resp = self.inner.get(url).send().await?;
+            let mut req = self.inner.get(url);
+            if let Some(c) = waf_cookie.as_deref() {
+                req = req.header(reqwest::header::COOKIE, c);
+            }
+            let resp = req.send().await?;
             let status = resp.status().as_u16();
             let final_url = url::Url::parse(url)
                 .ok()
@@ -117,6 +146,10 @@ pub struct RawResponse {
     /// the URL requested (no redirect, or a chain that returned to it). Both
     /// backends compare parsed URLs.
     pub final_url: Option<String>,
+}
+
+fn url_host(url: &str) -> Option<String> {
+    url::Url::parse(url).ok()?.host_str().map(str::to_string)
 }
 
 fn storage_path() -> Result<PathBuf> {

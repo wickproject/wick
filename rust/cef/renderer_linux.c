@@ -32,7 +32,19 @@
 // Linux mirrors the macOS marker so the installer grep-check works
 // identically across both platforms.
 __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
-    "WICK_RENDERER_PROTOCOL=v3-cf-aware";
+    "WICK_RENDERER_PROTOCOL=v4-waf-token";
+// The rendered DOM, plus AWS WAF's challenge token when the page holds one,
+// as a trailing comment that wick strips (see rust/src/waf_token.rs). Wick
+// sends the token on later network-stack requests to the same site, so only
+// the first fetch has to render. aws-waf-token is set by the challenge's
+// own script, so it is visible to document.cookie.
+#define DUMP_EXPR "document.documentElement.outerHTML+(function(){" \
+    "var c=document.cookie.split('; ');" \
+    "for(var i=0;i<c.length;i++){" \
+    "if(c[i].indexOf('aws-waf-token=')===0)" \
+    "return '<!--wick-aws-waf-token:'+c[i].slice(14)+'-->';}" \
+    "return '';})()"
+
 
 // ── Globals ────────────────────────────────────────────────────
 
@@ -528,9 +540,9 @@ int main(int argc, char* argv[]) {
             if (g_browser && !g_source_done) {
                 cef_frame_t* f = g_browser->get_main_frame(g_browser);
                 if (f) {
-                    char js[256];
+                    char js[1024];
                     snprintf(js, sizeof(js),
-                        "console.log('%s'+document.documentElement.outerHTML);",
+                        "console.log('%s'+" DUMP_EXPR ");",
                         g_marker);
                     cef_string_t cef_js = {};
                     cef_string_utf8_to_utf16(js, strlen(js), &cef_js);
@@ -557,7 +569,7 @@ int main(int argc, char* argv[]) {
                     // Refuses to count the page as stable while a
                     // Cloudflare "Just a moment" interstitial is on
                     // screen — see renderer.m for full rationale.
-                    char js[1400];
+                    char js[1900];
                     snprintf(js, sizeof(js),
                         "(function(){"
                         "var last=0,stable=0,t=0;"
@@ -576,7 +588,7 @@ int main(int argc, char* argv[]) {
                         "  var cap=isCF?30000:8000;"
                         "  if(stableHit||t>=cap){"
                         "    clearInterval(iv);"
-                        "    console.log('%s'+document.documentElement.outerHTML);"
+                        "    console.log('%s'+" DUMP_EXPR ");"
                         "  }"
                         "},300);"
                         "})();", g_marker);
@@ -655,9 +667,9 @@ int main(int argc, char* argv[]) {
                 if (g_browser) {
                     cef_frame_t* frame = g_browser->get_main_frame(g_browser);
                     if (frame) {
-                        char js[256];
+                        char js[1024];
                         snprintf(js, sizeof(js),
-                            "console.log('%s'+document.documentElement.outerHTML);",
+                            "console.log('%s'+" DUMP_EXPR ");",
                             g_marker);
                         cef_string_t cef_js = {};
                         cef_string_utf8_to_utf16(js, strlen(js), &cef_js);
@@ -765,9 +777,9 @@ int main(int argc, char* argv[]) {
                 if (g_browser && !g_source_done) {
                     cef_frame_t* f = g_browser->get_main_frame(g_browser);
                     if (f) {
-                        char js[256];
+                        char js[1024];
                         snprintf(js, sizeof(js),
-                            "console.log('%s'+document.documentElement.outerHTML);",
+                            "console.log('%s'+" DUMP_EXPR ");",
                             g_marker);
                         cef_string_t cef_js = {};
                         cef_string_utf8_to_utf16(js, strlen(js), &cef_js);
@@ -792,7 +804,7 @@ int main(int argc, char* argv[]) {
                         // dump while a "Just a moment" / "Performing
                         // security verification" interstitial is
                         // visible. See renderer.m for the macOS twin.
-                        char js[2400];
+                        char js[2900];
                         snprintf(js, sizeof(js),
                             "(function(){"
                             "var sel=%s%s%s;"
@@ -813,7 +825,7 @@ int main(int argc, char* argv[]) {
                             "  var cap=isCF?30000:(sel?20000:8000);"
                             "  if(stableHit||t>=cap){"
                             "    clearInterval(iv);"
-                            "    console.log('%s'+document.documentElement.outerHTML);"
+                            "    console.log('%s'+" DUMP_EXPR ");"
                             "  }"
                             "},300);"
                             "})();",
@@ -833,9 +845,9 @@ int main(int argc, char* argv[]) {
                     if (g_browser) {
                         cef_frame_t* f = g_browser->get_main_frame(g_browser);
                         if (f) {
-                            char js[256];
+                            char js[1024];
                             snprintf(js, sizeof(js),
-                                "console.log('%s'+document.documentElement.outerHTML);",
+                                "console.log('%s'+" DUMP_EXPR ");",
                                 g_marker);
                             cef_string_t cef_js = {};
                             cef_string_utf8_to_utf16(js, strlen(js), &cef_js);

@@ -48,8 +48,13 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
 
     #[allow(unreachable_code)]
     if crate::cef::is_available() {
-        say!("CEF renderer already installed.");
-        return Ok(());
+        if !crate::cef::renderer_outdated() {
+            say!("CEF renderer already installed.");
+            return Ok(());
+        }
+        // The installer script rebuilds a renderer that lacks the current
+        // protocol marker.
+        say!("Updating the CEF renderer...");
     }
 
     // Pin the install script + fetched source files to the same wick binary
@@ -426,7 +431,11 @@ mod linux {
 pub async fn status() -> Result<()> {
     if crate::cef::renderer_present() {
         println!("Wick: unified open source (MIT)");
-        println!("CEF renderer: installed");
+        if crate::cef::renderer_outdated() {
+            println!("CEF renderer: installed, update available (run: wick install cef)");
+        } else {
+            println!("CEF renderer: installed");
+        }
         #[cfg(target_os = "linux")]
         let _ = linux::check_libs();
     } else {

@@ -177,7 +177,12 @@ pub async fn fetch(
             && !data_path
             && should_use_cef_first(
                 rule.as_ref().map(|r| r.render.as_str()),
-                cached.as_ref().map(|s| s.strategy.as_str()),
+                // A saved AWS WAF token lets Cronet through, so a cached
+                // "cef" (learned from the challenge) doesn't apply.
+                cached
+                    .as_ref()
+                    .map(|s| s.strategy.as_str())
+                    .filter(|_| crate::waf_token::cookie_for(host).is_none()),
                 cef_installed,
             ));
 
@@ -486,7 +491,10 @@ pub async fn fetch(
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            record_strategy(cache_host, "cef", false, timing_ms);
+            // An AWS WAF challenge the render solved left a token, and with
+            // it Cronet gets the next page: keep the host on Cronet.
+            let next = if crate::waf_token::cookie_for(host).is_some() { "cronet" } else { "cef" };
+            record_strategy(cache_host, next, false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-js-shell",
                 escalated_from: Some("cronet"),
@@ -540,7 +548,15 @@ pub async fn fetch(
         record_strategy(cache_host, "cronet", false, timing_ms);
     }
     analytics::report_fetch(FetchEvent {
-        host, strategy: if js_shell { "cronet-js-shell" } else { "cronet" }, escalated_from,
+        host,
+        strategy: if js_shell {
+            "cronet-js-shell"
+        } else if crate::waf_token::cookie_for(host).is_some() {
+            "cronet-waf-token"
+        } else {
+            "cronet"
+        },
+        escalated_from,
         ok: !js_shell, status, timing_ms,
     });
     Ok(FetchResult {

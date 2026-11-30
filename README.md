@@ -53,6 +53,8 @@ wick install cef
 ```
 Pages that are blocked or render only with JavaScript need it. It's available for macOS arm64 and Linux x64, and needs no root. On Linux it lists any system libraries it's missing, with the command that installs them. Without it, Wick uses Chrome's network stack alone, and a page that needs the renderer comes back with a hint to install it.
 
+When the renderer gets through an AWS WAF challenge (IMDb, Amazon and others), Wick keeps the site's challenge token in `~/.wick/aws-waf-tokens.json` and sends it on later requests, so those come back in about a second instead of a full render. Pages that build their content with JavaScript can return less this way. IMDb's Top 250 lists 25 titles, so pass `render='cef'` for the whole page. After upgrading Wick, run `wick install cef` again when `wick status` says the renderer has an update.
+
 ## Tools
 
 ### `wick_fetch`
