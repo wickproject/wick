@@ -75,6 +75,9 @@ enum Command {
         /// Ignore robots.txt restrictions
         #[arg(long)]
         no_robots: bool,
+        /// Keep the whole page instead of only its main content
+        #[arg(long)]
+        full_page: bool,
         /// Emit one structured JSON line ({url, status_code, timing_ms,
         /// content_bytes, title}) instead of page content. content_bytes is
         /// the extracted-content size (a block/challenge shell extracts to
@@ -228,6 +231,7 @@ async fn main() -> Result<()> {
             render,
             wait_for_selector,
             no_robots,
+            full_page,
             json,
         } => {
             let client = engine::Client::new(proxy)?;
@@ -262,6 +266,7 @@ async fn main() -> Result<()> {
                 !no_robots,
                 render_mode,
                 selector,
+                !full_page,
             )
             .await?;
 
@@ -304,6 +309,7 @@ async fn main() -> Result<()> {
                 format: extract::Format::Markdown,
                 respect_robots: !no_robots,
                 path_filter,
+                main_content: true,
             };
             let result = crawl::crawl(&client, &url, options).await?;
             let host = url::Url::parse(&url)

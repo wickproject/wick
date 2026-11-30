@@ -71,6 +71,7 @@ wick fetch https://www.nytimes.com
 | `format` | string | `"markdown"` | Output: `markdown`, `html`, or `text` |
 | `render` | string | `"auto"` | `auto` uses Chrome's network stack and switches to the Chromium renderer for a blocked or JavaScript-only page, or a site known to need it. `cef` forces the renderer, `cronet` never uses it |
 | `wait_for_selector` | string | none | CSS selector to wait for before capturing a rendered page |
+| `main_content` | bool | `true` | Only the page's main content (the article, docs or post), without navigation, sidebars, footers and banners. Listings and home pages come back whole. `false` for the whole page (CLI: `--full-page`) |
 | `respect_robots` | bool | `true` | Whether to respect robots.txt |
 
 A 404 lists likely URLs on the same site.
@@ -98,6 +99,7 @@ wick crawl https://docs.example.com --depth 2 --max-pages 10
 | `max_pages` | number | `10` | Pages to fetch (max 50) |
 | `path_filter` | string | none | Only crawl paths starting with this prefix |
 | `format` | string | `"markdown"` | Output: `markdown`, `html`, or `text` |
+| `main_content` | bool | `true` | Only each page's main content |
 | `respect_robots` | bool | `true` | Whether to respect robots.txt |
 
 ### `wick_map`

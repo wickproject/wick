@@ -20,6 +20,8 @@ pub struct CrawlOptions {
     pub format: Format,
     pub respect_robots: bool,
     pub path_filter: Option<String>,
+    /// Keep only each page's main content (see `extract::main_html`).
+    pub main_content: bool,
 }
 
 pub struct CrawlPage {
@@ -108,7 +110,7 @@ pub async fn crawl(
 
         // Extract content + detect media (same as wick_fetch pipeline)
         let page_url = Url::parse(&url).unwrap_or(parsed.clone());
-        let extracted = extract::extract(&html_result.html, &page_url, options.format)
+        let extracted = extract::extract(&html_result.html, &page_url, options.format, options.main_content)
             .unwrap_or(extract::Extracted {
                 content: String::new(),
                 title: None,

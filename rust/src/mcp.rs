@@ -29,6 +29,8 @@ pub struct FetchInput {
         description = "CSS selector to wait for before capturing the DOM. Only applies when the CEF renderer runs (force render='cef' or it auto-escalates). Use this for SPAs that lazy-load content after initial hydration — e.g. '[data-testid=\"primaryColumn\"]' for X/Twitter timelines, 'article' for blog feeds. The renderer waits up to 20s for the selector to appear. Use simple selectors (data-testid, class, id) — single quotes and backslashes are stripped server-side for safety."
     )]
     pub wait_for_selector: Option<String>,
+    #[schemars(description = "Return only the page's main content (the article, docs or post), leaving out navigation, sidebars, footers and banners (default true). Pages that aren't articles, such as listings and home pages, come back whole. Set false for the whole page.")]
+    pub main_content: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -71,6 +73,8 @@ pub struct CrawlInput {
     pub respect_robots: Option<bool>,
     #[schemars(description = "Only crawl pages whose path starts with this prefix (e.g., /docs/)")]
     pub path_filter: Option<String>,
+    #[schemars(description = "Return only each page's main content, leaving out navigation and other site chrome (default true). Set false for whole pages.")]
+    pub main_content: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -230,6 +234,7 @@ impl WickServer {
                 respect_robots,
                 render,
                 wait_for_selector,
+                input.main_content.unwrap_or(true),
             ),
         )
         .await
@@ -358,6 +363,7 @@ impl WickServer {
             format,
             respect_robots,
             path_filter: input.path_filter,
+            main_content: input.main_content.unwrap_or(true),
         };
 
         let result = analytics::with_tool("wick_crawl", crate::crawl::crawl(&self.client, &input.url, options))
