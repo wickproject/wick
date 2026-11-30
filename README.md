@@ -147,7 +147,7 @@ docker build -t wick .
 docker run -i --rm wick            # MCP over stdin/stdout
 ```
 
-The image installs the release named in the `Dockerfile` (`--build-arg WICK_VERSION=latest` for the newest) and fetches with Chrome's network stack only, without the Chromium renderer. A container is thrown away after use, so `WICK_DISABLE_TOOLS=wick_fetch_to_file,wick_download` leaves out the tools that write files for you (and `wick_download` needs yt-dlp, which the image doesn't have). With a volume mounted, `-e WICK_DISABLE_TOOLS=wick_download` keeps `wick_fetch_to_file`. `WICK_DISABLE_TOOLS` takes any comma-separated tool names, in the MCP server and the HTTP API. Telemetry is on unless `-e WICK_TELEMETRY=0`.
+The image installs the release named in the `Dockerfile` (`--build-arg WICK_VERSION=latest` for the newest) and fetches with Chrome's network stack only, without the Chromium renderer. A container is thrown away after use, so `WICK_DISABLE_TOOLS=wick_fetch_to_file,wick_download` leaves out the tools that write files for you (and `wick_download` needs yt-dlp, which the image doesn't have). With a volume mounted, `-e WICK_DISABLE_TOOLS=wick_download` keeps `wick_fetch_to_file`. `WICK_DISABLE_TOOLS` takes any comma-separated MCP tool names; in the HTTP API it only affects `/v1/fetch/file` (removed with `wick_fetch_to_file`). Telemetry is on unless `-e WICK_TELEMETRY=0`.
 
 ## HTTP API
 
