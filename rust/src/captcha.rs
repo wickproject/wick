@@ -64,6 +64,11 @@ pub fn store_cookie(host: &str, path: &str, name: &str, value: &str) {
     cookies.push(Cookie { name: name.to_string(), value: value.to_string(), domain, path });
 }
 
+/// Forget every CAPTCHA cookie (`wick_session clear`).
+pub fn clear_cookies() {
+    COOKIE_JAR.lock().unwrap_or_else(|p| p.into_inner()).clear();
+}
+
 /// Whether any CAPTCHA cookie is kept for `host`.
 pub fn has_cookies(host: &str) -> bool {
     let jar = COOKIE_JAR.lock().unwrap_or_else(|p| p.into_inner());
