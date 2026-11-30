@@ -341,10 +341,16 @@ fn xvfb_running() -> bool {
 /// renderer_linux.c). A renderer without it predates AWS WAF token reuse.
 const RENDERER_PROTOCOL: &[u8] = b"WICK_RENDERER_PROTOCOL=v4-waf-token";
 
-/// True when an installed renderer is older than this wick's renderer
-/// protocol (`wick install cef` updates it).
+/// True when the renderer in use is one `wick install cef` manages (under
+/// ~/.wick/cef) and is older than this wick's renderer protocol, so that
+/// command updates it. A renderer next to the binary or in /opt/wick is
+/// left to whoever put it there.
 pub(crate) fn renderer_outdated() -> bool {
     let Ok(path) = find_renderer() else { return false };
+    let managed = real_home().is_some_and(|h| path.starts_with(h.join(".wick").join("cef")));
+    if !managed {
+        return false;
+    }
     let Ok(bin) = std::fs::read(path) else { return false };
     !bin.windows(RENDERER_PROTOCOL.len()).any(|w| w == RENDERER_PROTOCOL)
 }

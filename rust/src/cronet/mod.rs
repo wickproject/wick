@@ -60,11 +60,23 @@ impl Engine {
 
     /// Make an HTTP GET request. Returns (status_code, body).
     pub async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response> {
+        self.get_pinned(url, headers, None).await
+    }
+
+    /// Like `get`, but a redirect to a host other than `pin_host` isn't
+    /// followed: the response comes back with `stopped_redirect` set, so
+    /// headers meant for one site (a Cookie) never reach another.
+    pub async fn get_pinned(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        pin_host: Option<&str>,
+    ) -> Result<Response> {
         let (tx, rx) = oneshot::channel();
 
         // All raw pointer work happens synchronously before the await.
         // Cronet callbacks own cleanup of request/callback/state after Start.
-        self.start_request(url, headers, tx)?;
+        self.start_request(url, headers, pin_host, tx)?;
 
         // Only the receiver crosses the await boundary — it's Send.
         rx.await.map_err(|_| anyhow::anyhow!("request cancelled"))?
@@ -74,6 +86,7 @@ impl Engine {
         &self,
         url: &str,
         headers: &[(&str, &str)],
+        pin_host: Option<&str>,
         tx: oneshot::Sender<Result<Response>>,
     ) -> Result<()> {
         let state = Box::new(RequestState {
@@ -85,6 +98,8 @@ impl Engine {
             callback: Mutex::new(std::ptr::null_mut()),
             final_url: Mutex::new(None),
             content_type: Mutex::new(None),
+            pin_host: pin_host.map(|h| h.to_ascii_lowercase()),
+            stopped_redirect: Mutex::new(None),
         });
         let state_ptr = Box::into_raw(state) as *mut c_void;
 
@@ -163,6 +178,9 @@ pub struct Response {
     pub final_url: Option<String>,
     /// The final response's Content-Type header, if it sent one.
     pub content_type: Option<String>,
+    /// For `get_pinned`: the off-host location a redirect pointed to, which
+    /// wasn't followed. The response is otherwise empty.
+    pub stopped_redirect: Option<String>,
 }
 
 impl Response {
@@ -182,6 +200,8 @@ struct RequestState {
     callback: Mutex<ffi::Cronet_UrlRequestCallbackPtr>,
     final_url: Mutex<Option<String>>,
     content_type: Mutex<Option<String>>,
+    pin_host: Option<String>,
+    stopped_redirect: Mutex<Option<String>>,
 }
 
 fn get_state(callback: ffi::Cronet_UrlRequestCallbackPtr) -> &'static RequestState {
@@ -218,11 +238,23 @@ unsafe extern "C" fn on_redirect_received(
 ) {
     // Remember where we were sent (Cronet passes an absolute URL), so
     // callers can resolve relative links against the final page.
+    let state = get_state(callback);
     if !new_location.is_null() {
         let loc = std::ffi::CStr::from_ptr(new_location).to_string_lossy().into_owned();
-        *get_state(callback).final_url.lock().unwrap() = Some(loc);
+        if let Some(pin) = &state.pin_host {
+            let same_host = url::Url::parse(&loc)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case(pin)))
+                .unwrap_or(false);
+            if !same_host {
+                *state.stopped_redirect.lock().unwrap() = Some(loc);
+                ffi::Cronet_UrlRequest_Cancel(request);
+                return;
+            }
+        }
+        *state.final_url.lock().unwrap() = Some(loc);
     }
-    // Follow all redirects automatically
+    // Follow all other redirects automatically
     ffi::Cronet_UrlRequest_FollowRedirect(request);
 }
 
@@ -297,6 +329,7 @@ unsafe extern "C" fn on_succeeded(
             body,
             final_url,
             content_type,
+            stopped_redirect: None,
         }),
     );
 }
@@ -376,5 +409,18 @@ unsafe extern "C" fn on_canceled(
     _info: ffi::Cronet_UrlResponseInfoPtr,
 ) {
     let boxed = finish_request(callback);
-    complete(&boxed, Err(anyhow::anyhow!("Cronet request cancelled")));
+    let stopped = boxed.stopped_redirect.lock().unwrap().take();
+    match stopped {
+        Some(loc) => complete(
+            &boxed,
+            Ok(Response {
+                status_code: 0,
+                body: Vec::new(),
+                final_url: Some(loc.clone()),
+                content_type: None,
+                stopped_redirect: Some(loc),
+            }),
+        ),
+        None => complete(&boxed, Err(anyhow::anyhow!("Cronet request cancelled"))),
+    }
 }

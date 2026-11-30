@@ -26,11 +26,16 @@ __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
 // sends the token on later network-stack requests to the same site, so only
 // the first fetch has to render. aws-waf-token is set by the challenge's
 // own script, so it is visible to document.cookie.
+//
+// The trailer names the page's own host (after any redirects), which is
+// whose cookie document.cookie returned. Reading document.cookie throws in
+// a sandboxed document, which must not stop the dump.
 #define DUMP_EXPR "document.documentElement.outerHTML+(function(){" \
-    "var c=document.cookie.split('; ');" \
+    "try{var c=document.cookie.split('; ');" \
     "for(var i=0;i<c.length;i++){" \
     "if(c[i].indexOf('aws-waf-token=')===0)" \
-    "return '<!--wick-aws-waf-token:'+c[i].slice(14)+'-->';}" \
+    "return '<!--wick-aws-waf-token:'+c[i].slice(14)+'@'+location.hostname+'-->';}" \
+    "}catch(e){}" \
     "return '';})()"
 
 //

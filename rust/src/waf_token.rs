@@ -5,17 +5,20 @@
 //! script solves a proof of work and sets the cookie. Cronet can't run that
 //! script, so the first fetch of such a site needs the CEF renderer. The
 //! token it earns works from any client on the same machine until it
-//! expires, so later fetches send it over Cronet: about 0.2 s instead of a
+//! expires, so later fetches send it over Cronet: about 1 s instead of a
 //! 7 s render.
 //!
-//! The renderer (protocol v4-waf-token) appends the token to its DOM dump
-//! as `<!--wick-aws-waf-token:...-->`; `cef.rs` strips it and calls
-//! [`store`]. `engine.rs` adds the cookie to Cronet requests and calls
-//! [`forget`] when a request that carried a token is challenged anyway.
+//! The renderer (protocol v4-waf-token) appends the token and the host of
+//! the page it ended on to its DOM dump as
+//! `<!--wick-aws-waf-token:TOKEN@HOST-->`; `cef.rs` strips it and calls
+//! [`take_from_render`]. `engine.rs` sends the cookie on Cronet requests to
+//! that exact host, and calls [`forget`] when the site challenges anyway.
+//!
+//! The tokens live in one file shared by every wick process (an MCP server,
+//! the CLI), read and written under a lock so none overwrites another's.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 pub(crate) const TRAILER_START: &str = "<!--wick-aws-waf-token:";
 
@@ -30,33 +33,32 @@ struct Entry {
     saved_at: u64,
 }
 
-static TOKENS: std::sync::LazyLock<Mutex<HashMap<String, Entry>>> =
-    std::sync::LazyLock::new(|| Mutex::new(load()));
-
-/// Tokens are scoped like the site cache: `www.imdb.com` and `m.imdb.com`
-/// share `imdb.com`'s. AWS WAF sets the cookie on the domains a site lists
-/// (IMDb lists `imdb.com`), which in practice is the registrable domain.
-fn scope(host: &str) -> String {
-    let host = host.to_ascii_lowercase();
-    match crate::site_cache::parent_domain(&host) {
-        Some(p) => p.to_string(),
-        None => host,
-    }
+/// Tokens are kept per exact host. AWS WAF can set the cookie on a parent
+/// domain, but without a public-suffix list a parent can't be told apart
+/// from a suffix shared by unrelated sites (`co.uk`, `github.io`).
+fn key(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// Only characters seen in AWS WAF tokens (base64 and UUID parts joined by
 /// `:`), so a token can't smuggle anything into a Cookie header.
-fn valid(token: &str) -> bool {
+fn valid_token(token: &str) -> bool {
     (1..=4096).contains(&token.len())
         && token
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b':' | b'-' | b'_'))
 }
 
+fn valid_host(host: &str) -> bool {
+    (1..=253).contains(&host.len())
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+}
+
 /// Remove the renderer's token trailer from `html` and keep the token for
-/// `host`. A dump without one (an older renderer, or a site without AWS
-/// WAF) is left as it is.
-pub(crate) fn take_from_render(html: &mut String, host: &str) {
+/// the host the rendered page ended on (`requested_host` if an older
+/// trailer names none). A dump without a trailer (an older renderer, or a
+/// site without AWS WAF) is left as it is.
+pub(crate) fn take_from_render(html: &mut String, requested_host: &str) {
     let Some(start) = html.rfind(TRAILER_START) else { return };
     let rest = &html[start + TRAILER_START.len()..];
     let Some(end) = rest.find("-->") else { return };
@@ -65,50 +67,66 @@ pub(crate) fn take_from_render(html: &mut String, host: &str) {
     if !rest[end + 3..].trim().is_empty() {
         return;
     }
-    let token = rest[..end].to_string();
+    let body = rest[..end].to_string();
     html.truncate(start);
-    if valid(&token) {
+    let (token, host) = match body.rsplit_once('@') {
+        Some((t, h)) => (t, h),
+        None => (body.as_str(), requested_host),
+    };
+    if valid_token(token) && valid_host(host) {
         store(host, token);
     }
 }
 
-fn store(host: &str, token: String) {
-    let mut map = TOKENS.lock().unwrap_or_else(|p| p.into_inner());
-    let key = scope(host);
-    if map.get(&key).is_some_and(|e| e.token == token) {
-        return;
-    }
-    map.insert(key, Entry { token, saved_at: now() });
-    save(&map);
+fn store(host: &str, token: &str) {
+    with_tokens(|map| {
+        let k = key(host);
+        if map.get(&k).is_some_and(|e| e.token == token) {
+            return false;
+        }
+        map.insert(k, Entry { token: token.to_string(), saved_at: now() });
+        true
+    });
 }
 
-/// The `Cookie` header value to send to `host`, if it has a live token.
-pub(crate) fn cookie_for(host: &str) -> Option<String> {
-    let map = TOKENS.lock().unwrap_or_else(|p| p.into_inner());
-    let e = map.get(&scope(host))?;
-    (now().saturating_sub(e.saved_at) < MAX_AGE_SECS).then(|| format!("aws-waf-token={}", e.token))
+/// The live token for `host`, if there is one.
+pub(crate) fn token_for(host: &str) -> Option<String> {
+    let map = read(&path()?);
+    let e = map.get(&key(host))?;
+    (valid_token(&e.token) && now().saturating_sub(e.saved_at) < MAX_AGE_SECS).then(|| e.token.clone())
 }
 
-/// Drop `host`'s token: the site challenged a request that carried it.
-pub(crate) fn forget(host: &str) {
-    let mut map = TOKENS.lock().unwrap_or_else(|p| p.into_inner());
-    if map.remove(&scope(host)).is_some() {
-        save(&map);
-    }
+/// Drop `host`'s token if it is still `token`: the site challenged a
+/// request that carried it. A newer token another fetch saved meanwhile is
+/// kept.
+pub(crate) fn forget(host: &str, token: &str) {
+    with_tokens(|map| {
+        let k = key(host);
+        if map.get(&k).is_some_and(|e| e.token == token) {
+            map.remove(&k);
+            return true;
+        }
+        false
+    });
 }
 
-/// Drop every token (`wick_session clear`).
+/// Drop every token (`wick_session clear`). The CEF renderer's own cookie
+/// store keeps its copy, which is the renderer's session, not Wick's.
 pub(crate) fn clear() {
-    let mut map = TOKENS.lock().unwrap_or_else(|p| p.into_inner());
-    map.clear();
-    if let Some(p) = path() {
-        let _ = std::fs::remove_file(p);
-    }
+    with_tokens(|map| {
+        let changed = !map.is_empty();
+        map.clear();
+        changed
+    });
 }
 
-/// True if `body` is an AWS WAF challenge page.
-pub(crate) fn is_challenge(body: &str) -> bool {
-    body.len() < 200_000 && (body.contains("AwsWafIntegration") || body.contains(".token.awswaf.com/"))
+/// True if a response is an AWS WAF challenge: the challenge status (202,
+/// or 405 for its CAPTCHA) and the challenge script. Ordinary pages can
+/// load AWS WAF's SDK too, so the script alone isn't enough.
+pub(crate) fn is_challenge(status: u16, body: &str) -> bool {
+    matches!(status, 202 | 405)
+        && body.len() < 200_000
+        && (body.contains("AwsWafIntegration") || body.contains(".token.awswaf.com/"))
 }
 
 /// Only under a real HOME: the /tmp fallback is shared between users.
@@ -116,21 +134,38 @@ fn path() -> Option<PathBuf> {
     crate::cef::real_home().map(|h| h.join(".wick").join("aws-waf-tokens.json"))
 }
 
-fn load() -> HashMap<String, Entry> {
-    let Some(p) = path() else { return HashMap::new() };
-    let mut map: HashMap<String, Entry> = std::fs::read_to_string(p)
+fn read(p: &PathBuf) -> HashMap<String, Entry> {
+    std::fs::read_to_string(p)
         .ok()
         .and_then(|d| serde_json::from_str(&d).ok())
-        .unwrap_or_default();
-    let t = now();
-    map.retain(|_, e| valid(&e.token) && t.saturating_sub(e.saved_at) < MAX_AGE_SECS);
-    map
+        .unwrap_or_default()
 }
 
-fn save(map: &HashMap<String, Entry>) {
+/// Read-modify-write the token file under an exclusive lock. `f` returns
+/// whether it changed the map.
+fn with_tokens(f: impl FnOnce(&mut HashMap<String, Entry>) -> bool) {
     let Some(p) = path() else { return };
     let Some(dir) = p.parent() else { return };
     if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let Ok(lock) = std::fs::File::create(dir.join("aws-waf-tokens.lock")) else { return };
+    if lock.lock().is_err() {
+        return;
+    }
+    let mut map = read(&p);
+    let t = now();
+    let before = map.len();
+    map.retain(|_, e| valid_token(&e.token) && t.saturating_sub(e.saved_at) < MAX_AGE_SECS);
+    if f(&mut map) || map.len() != before {
+        write(&p, &map);
+    }
+}
+
+fn write(p: &PathBuf, map: &HashMap<String, Entry>) {
+    let Some(dir) = p.parent() else { return };
+    if map.is_empty() {
+        let _ = std::fs::remove_file(p);
         return;
     }
     let Ok(data) = serde_json::to_string(map) else { return };
@@ -148,7 +183,7 @@ fn save(map: &HashMap<String, Entry>) {
         }
         opts.open(&tmp).and_then(|mut f| f.write_all(data.as_bytes()))
     };
-    if written.is_err() || std::fs::rename(&tmp, &p).is_err() {
+    if written.is_err() || std::fs::rename(&tmp, p).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -165,42 +200,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trailer_is_stripped_and_parsed() {
-        let mut html = format!("<html>page</html>{TRAILER_START}abc:DEF+/=_-{}", "-->");
-        let start = html.rfind(TRAILER_START).unwrap();
-        let rest = &html[start + TRAILER_START.len()..];
-        assert_eq!(&rest[..rest.find("-->").unwrap()], "abc:DEF+/=_-");
-        html.truncate(start);
-        assert_eq!(html, "<html>page</html>");
-    }
-
-    #[test]
     fn trailer_must_be_at_the_end() {
-        let mut html = format!("{TRAILER_START}abc--><p>more page</p>");
+        let mut html = format!("{TRAILER_START}abc@example.invalid--><p>more page</p>");
         let before = html.clone();
         take_from_render(&mut html, "example.invalid");
         assert_eq!(html, before);
     }
 
     #[test]
-    fn rejects_tokens_that_could_break_a_header() {
-        assert!(valid("a66349ec-c72b:EQoAqRbkCQ/+AAAA="));
-        assert!(!valid("abc; other=1"));
-        assert!(!valid("abc\r\nX-Evil: 1"));
-        assert!(!valid(""));
+    fn rejects_tokens_and_hosts_that_could_break_a_header() {
+        assert!(valid_token("a66349ec-c72b:EQoAqRbkCQ/+AAAA="));
+        assert!(!valid_token("abc; other=1"));
+        assert!(!valid_token("abc\r\nX-Evil: 1"));
+        assert!(!valid_token(""));
+        assert!(valid_host("www.imdb.com"));
+        assert!(!valid_host("imdb.com/x"));
+        assert!(!valid_host(""));
     }
 
     #[test]
-    fn scope_is_the_parent_domain() {
-        assert_eq!(scope("www.IMDb.com"), "imdb.com");
-        assert_eq!(scope("imdb.com"), "imdb.com");
-        assert_eq!(scope("m.imdb.com"), "imdb.com");
+    fn keys_are_exact_hosts() {
+        assert_eq!(key("www.IMDb.com"), "www.imdb.com");
+        assert_eq!(key("imdb.com."), "imdb.com");
+        assert_ne!(key("amazon.co.uk"), key("bbc.co.uk"));
     }
 
     #[test]
-    fn detects_the_challenge_page() {
-        assert!(is_challenge(r#"<script src="https://x.token.awswaf.com/x/challenge.js"></script>"#));
-        assert!(is_challenge("AwsWafIntegration.getToken()"));
-        assert!(!is_challenge("<html>IMDb Top 250</html>"));
+    fn detects_only_the_challenge() {
+        let page = r#"<script src="https://x.token.awswaf.com/x/challenge.js"></script>"#;
+        assert!(is_challenge(202, page));
+        assert!(is_challenge(405, "AwsWafIntegration.getToken()"));
+        // A normal page that loads the AWS WAF SDK.
+        assert!(!is_challenge(200, page));
+        assert!(!is_challenge(202, "<html>IMDb Top 250</html>"));
     }
 }

@@ -182,7 +182,7 @@ pub async fn fetch(
                 cached
                     .as_ref()
                     .map(|s| s.strategy.as_str())
-                    .filter(|_| crate::waf_token::cookie_for(host).is_none()),
+                    .filter(|_| crate::waf_token::token_for(host).is_none()),
                 cef_installed,
             ));
 
@@ -491,9 +491,16 @@ pub async fn fetch(
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            // An AWS WAF challenge the render solved left a token, and with
-            // it Cronet gets the next page: keep the host on Cronet.
-            let next = if crate::waf_token::cookie_for(host).is_some() { "cronet" } else { "cef" };
+            // Cronet got an AWS WAF challenge, and the render that solved it
+            // left a token, with which Cronet gets the next page: keep the
+            // host on Cronet.
+            let next = if crate::waf_token::is_challenge(status, &body)
+                && crate::waf_token::token_for(host).is_some()
+            {
+                "cronet"
+            } else {
+                "cef"
+            };
             record_strategy(cache_host, next, false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-js-shell",
@@ -551,7 +558,7 @@ pub async fn fetch(
         host,
         strategy: if js_shell {
             "cronet-js-shell"
-        } else if crate::waf_token::cookie_for(host).is_some() {
+        } else if crate::waf_token::token_for(host).is_some() {
             "cronet-waf-token"
         } else {
             "cronet"
