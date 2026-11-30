@@ -59,23 +59,26 @@ fn valid_host(host: &str) -> bool {
 /// trailer names none). A dump without a trailer (an older renderer, or a
 /// site without AWS WAF) is left as it is.
 pub(crate) fn take_from_render(html: &mut String, requested_host: &str) {
-    let Some(start) = html.rfind(TRAILER_START) else { return };
+    if let Some((host, token)) = parse_trailer(html, requested_host) {
+        store(&host, &token);
+    }
+}
+
+/// Strip the trailer from `html` and return the (host, token) it names, if
+/// both are valid.
+fn parse_trailer(html: &mut String, requested_host: &str) -> Option<(String, String)> {
+    let start = html.rfind(TRAILER_START)?;
     let rest = &html[start + TRAILER_START.len()..];
-    let Some(end) = rest.find("-->") else { return };
+    let end = rest.find("-->")?;
     // Only a trailer at the very end is the renderer's; one earlier in the
     // page is the site's own text.
     if !rest[end + 3..].trim().is_empty() {
-        return;
+        return None;
     }
     let body = rest[..end].to_string();
     html.truncate(start);
-    let (token, host) = match body.rsplit_once('@') {
-        Some((t, h)) => (t, h),
-        None => (body.as_str(), requested_host),
-    };
-    if valid_token(token) && valid_host(host) {
-        store(host, token);
-    }
+    let (token, host) = body.rsplit_once('@').unwrap_or((body.as_str(), requested_host));
+    (valid_token(token) && valid_host(host)).then(|| (host.to_string(), token.to_string()))
 }
 
 fn store(host: &str, token: &str) {
@@ -198,6 +201,30 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailer_names_the_final_host() {
+        let mut html = format!("<html>page</html>{TRAILER_START}ab12:CD/+=@www.imdb.com-->");
+        assert_eq!(
+            parse_trailer(&mut html, "imdb.com"),
+            Some(("www.imdb.com".into(), "ab12:CD/+=".into()))
+        );
+        assert_eq!(html, "<html>page</html>");
+    }
+
+    #[test]
+    fn trailer_without_host_uses_the_requested_one() {
+        let mut html = format!("<p>x</p>{TRAILER_START}ab12-->\n");
+        assert_eq!(parse_trailer(&mut html, "imdb.com"), Some(("imdb.com".into(), "ab12".into())));
+        assert_eq!(html, "<p>x</p>");
+    }
+
+    #[test]
+    fn invalid_trailer_is_stripped_but_not_kept() {
+        let mut html = format!("<p>x</p>{TRAILER_START}ab12@evil/host-->");
+        assert_eq!(parse_trailer(&mut html, "imdb.com"), None);
+        assert_eq!(html, "<p>x</p>");
+    }
 
     #[test]
     fn trailer_must_be_at_the_end() {

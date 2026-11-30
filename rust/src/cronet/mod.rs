@@ -58,14 +58,10 @@ impl Engine {
         }
     }
 
-    /// Make an HTTP GET request. Returns (status_code, body).
-    pub async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response> {
-        self.get_pinned(url, headers, None).await
-    }
-
-    /// Like `get`, but a redirect to a host other than `pin_host` isn't
-    /// followed: the response comes back with `stopped_redirect` set, so
-    /// headers meant for one site (a Cookie) never reach another.
+    /// Make an HTTP GET request. A redirect that leaves the request's scheme and host
+    /// (`pin_host`) isn't followed: the response comes back with
+    /// `stopped_redirect` set, so the caller can choose headers (a Cookie)
+    /// for the new origin.
     pub async fn get_pinned(
         &self,
         url: &str,
@@ -98,7 +94,10 @@ impl Engine {
             callback: Mutex::new(std::ptr::null_mut()),
             final_url: Mutex::new(None),
             content_type: Mutex::new(None),
-            pin_host: pin_host.map(|h| h.to_ascii_lowercase()),
+            pin_host: pin_host.map(|h| {
+                let scheme = url::Url::parse(url).map(|u| u.scheme().to_string()).unwrap_or_default();
+                (scheme, h.to_ascii_lowercase())
+            }),
             stopped_redirect: Mutex::new(None),
         });
         let state_ptr = Box::into_raw(state) as *mut c_void;
@@ -200,7 +199,8 @@ struct RequestState {
     callback: Mutex<ffi::Cronet_UrlRequestCallbackPtr>,
     final_url: Mutex<Option<String>>,
     content_type: Mutex<Option<String>>,
-    pin_host: Option<String>,
+    /// (scheme, host) a pinned request must stay on.
+    pin_host: Option<(String, String)>,
     stopped_redirect: Mutex<Option<String>>,
 }
 
@@ -241,12 +241,13 @@ unsafe extern "C" fn on_redirect_received(
     let state = get_state(callback);
     if !new_location.is_null() {
         let loc = std::ffi::CStr::from_ptr(new_location).to_string_lossy().into_owned();
-        if let Some(pin) = &state.pin_host {
-            let same_host = url::Url::parse(&loc)
+        if let Some((scheme, host)) = &state.pin_host {
+            let same_origin = url::Url::parse(&loc)
                 .ok()
-                .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case(pin)))
-                .unwrap_or(false);
-            if !same_host {
+                .is_some_and(|u| {
+                    u.scheme() == scheme && u.host_str().is_some_and(|h| h.eq_ignore_ascii_case(host))
+                });
+            if !same_origin {
                 *state.stopped_redirect.lock().unwrap() = Some(loc);
                 ffi::Cronet_UrlRequest_Cancel(request);
                 return;

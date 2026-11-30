@@ -17,7 +17,8 @@
 //                  interstitial is on screen, so chroniclingamerica.loc.gov
 //                  and similar JS-challenge pages capture real content.
 //   v4-waf-token : the dump ends with AWS WAF's token, if the page holds one,
-//                  as <!--wick-aws-waf-token:...--> for wick to reuse.
+//                  and the page's host, as <!--wick-aws-waf-token:TOKEN@HOST-->
+//                  for wick to reuse.
 //                  macOS: --use-mock-keychain (no keychain password prompt).
 __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
     "WICK_RENDERER_PROTOCOL=v4-waf-token";

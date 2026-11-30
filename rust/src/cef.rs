@@ -346,13 +346,19 @@ const RENDERER_PROTOCOL: &[u8] = b"WICK_RENDERER_PROTOCOL=v4-waf-token";
 /// command updates it. A renderer next to the binary or in /opt/wick is
 /// left to whoever put it there.
 pub(crate) fn renderer_outdated() -> bool {
-    let Ok(path) = find_renderer() else { return false };
-    let managed = real_home().is_some_and(|h| path.starts_with(h.join(".wick").join("cef")));
-    if !managed {
-        return false;
+    matches!(stale_renderer(), Some((_, true)))
+}
+
+/// The renderer in use, if it predates this wick's renderer protocol, and
+/// whether `wick install cef` manages (and so can update) it.
+pub(crate) fn stale_renderer() -> Option<(PathBuf, bool)> {
+    let path = find_renderer().ok()?;
+    let bin = std::fs::read(&path).ok()?;
+    if bin.windows(RENDERER_PROTOCOL.len()).any(|w| w == RENDERER_PROTOCOL) {
+        return None;
     }
-    let Ok(bin) = std::fs::read(path) else { return false };
-    !bin.windows(RENDERER_PROTOCOL.len()).any(|w| w == RENDERER_PROTOCOL)
+    let managed = real_home().is_some_and(|h| path.starts_with(h.join(".wick").join("cef")));
+    Some((path, managed))
 }
 
 fn find_renderer() -> Result<PathBuf> {

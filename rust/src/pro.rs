@@ -431,10 +431,16 @@ mod linux {
 pub async fn status() -> Result<()> {
     if crate::cef::renderer_present() {
         println!("Wick: unified open source (MIT)");
-        if crate::cef::renderer_outdated() {
-            println!("CEF renderer: installed, update available (run: wick install cef)");
-        } else {
-            println!("CEF renderer: installed");
+        match crate::cef::stale_renderer() {
+            Some((_, true)) => {
+                println!("CEF renderer: installed, update available (run: wick install cef)")
+            }
+            Some((path, false)) => println!(
+                "CEF renderer: installed at {}, built from older sources: rebuild it from \
+                 rust/cef to reuse AWS WAF tokens",
+                path.display()
+            ),
+            None => println!("CEF renderer: installed"),
         }
         #[cfg(target_os = "linux")]
         let _ = linux::check_libs();
