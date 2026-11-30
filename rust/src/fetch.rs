@@ -187,15 +187,7 @@ pub async fn fetch(
                 let extracted = extract::extract(&html, &parsed, format)?;
                 let content = append_media(&extracted.content, &html, &parsed);
                 let timing_ms = start.elapsed().as_millis() as u64;
-                // A render that earned an AWS WAF token (perhaps for the
-                // www. host this one redirects to) means Cronet gets the
-                // next page; a cached "cef" would otherwise never change.
-                let next = if cfg!(feature = "cronet") && crate::waf_token::render_earned_token(host) {
-                    "cronet"
-                } else {
-                    "cef"
-                };
-                record_strategy(cache_host, next, false, timing_ms);
+                record_strategy(cache_host, cef_success_strategy(host), false, timing_ms);
                 analytics::report_fetch(FetchEvent {
                     host, strategy: "cef", escalated_from: None,
                     ok: true, status: 200, timing_ms,
@@ -387,12 +379,7 @@ pub async fn fetch(
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            let next = if cfg!(feature = "cronet") && waf_405 && crate::waf_token::render_earned_token(host) {
-                "cronet"
-            } else {
-                "cef"
-            };
-            record_strategy(cache_host, next, false, timing_ms);
+            record_strategy(cache_host, cef_success_strategy(host), false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-cronet",
                 escalated_from: Some("cronet"),
@@ -502,19 +489,7 @@ pub async fn fetch(
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
-            // Cronet got an AWS WAF challenge and the render that solved it
-            // saved a token (under the host the page ended on, which may
-            // differ after a redirect), with which Cronet gets the next
-            // page: keep the host on Cronet.
-            let next = if cfg!(feature = "cronet")
-                && crate::waf_token::is_challenge(status, body.as_bytes())
-                && crate::waf_token::render_earned_token(host)
-            {
-                "cronet"
-            } else {
-                "cef"
-            };
-            record_strategy(cache_host, next, false, timing_ms);
+            record_strategy(cache_host, cef_success_strategy(host), false, timing_ms);
             analytics::report_fetch(FetchEvent {
                 host, strategy: "cef-after-js-shell",
                 escalated_from: Some("cronet"),
@@ -1035,7 +1010,7 @@ pub async fn fetch_html(
         match cef_render_with_retry(url, effective_selector, use_residential).await {
             Ok(html) => {
                 let timing_ms = start.elapsed().as_millis() as u64;
-                site_cache::record(host, "cef", false, timing_ms);
+                site_cache::record(host, cef_success_strategy(host), false, timing_ms);
                 analytics::report_fetch(FetchEvent {
                     host, strategy: "cef", escalated_from: None,
                     ok: true, status: 200, timing_ms,
@@ -1080,7 +1055,7 @@ pub async fn fetch_html(
         match cef_render_with_retry(url, effective_selector, use_residential).await {
             Ok(html) => {
                 let timing_ms = start.elapsed().as_millis() as u64;
-                site_cache::record(host, "cef", false, timing_ms);
+                site_cache::record(host, cef_success_strategy(host), false, timing_ms);
                 analytics::report_fetch(FetchEvent {
                     host, strategy: "cef-after-cronet",
                     escalated_from: Some("cronet"),
@@ -1388,6 +1363,17 @@ fn is_js_required_shell(body: &str) -> bool {
 fn record_strategy(host: Option<&str>, strategy: &str, needs_residential: bool, time_ms: u64) {
     if let Some(host) = host {
         site_cache::record(host, strategy, needs_residential, time_ms);
+    }
+}
+
+/// The strategy to cache after a CEF render succeeds. A render that earned
+/// an AWS WAF token (perhaps for the www. host this one redirects to) means
+/// Cronet gets the next page, so a cached "cef" doesn't stick.
+fn cef_success_strategy(host: &str) -> &'static str {
+    if cfg!(feature = "cronet") && crate::waf_token::render_earned_token(host) {
+        "cronet"
+    } else {
+        "cef"
     }
 }
 

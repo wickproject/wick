@@ -105,46 +105,61 @@ static void init_base(cef_base_ref_counted_t* base, size_t size) {
 // ── Display handler — captures console.log output ─────────────
 
 // The DOM dump arrives as page-visible console output, so a page can forge
-// the AWS WAF token trailer (see DUMP_EXPR). Keep the trailer only when the
-// host it names is the main frame's actual host, read through CEF rather
-// than from the page; otherwise cut it off. Returns the length to keep.
+// the AWS WAF token trailer (see DUMP_EXPR). Only a trailer at the very end
+// of the dump counts (wick parses nothing else), and it is kept only when
+// the host it names is the main frame's actual host, read through CEF
+// rather than from the page. A rejected trailer is cut off and the new end
+// checked the same way, so cutting can't expose a forged one behind it.
+// Returns the length to keep.
+static int wick_frame_host_is(cef_browser_t* browser, const char* host, size_t hl) {
+    int ok = 0;
+    cef_frame_t* frame = browser ? browser->get_main_frame(browser) : NULL;
+    if (!frame) return 0;
+    cef_string_userfree_t u = frame->get_url(frame);
+    if (u) {
+        cef_string_utf8_t url = {};
+        cef_string_utf16_to_utf8(u->str, u->length, &url);
+        const char* p = url.str ? strstr(url.str, "://") : NULL;
+        if (p) {
+            p += 3;
+            size_t n = strcspn(p, "/:?#@");
+            ok = hl > 0 && n == hl && strncasecmp(p, host, hl) == 0;
+        }
+        cef_string_utf8_clear(&url);
+        cef_string_userfree_free(u);
+    }
+    frame->base.release(&frame->base);
+    return ok;
+}
+
 static size_t wick_trusted_dump_len(cef_browser_t* browser, const char* html, size_t len) {
     static const char tag[] = "<!--wick-aws-waf-token:";
     size_t tl = sizeof(tag) - 1;
-    if (len < tl) return len;
-    size_t start = (size_t)-1;
-    for (size_t i = len - tl + 1; i-- > 0;) {
-        if (memcmp(html + i, tag, tl) == 0) { start = i; break; }
-    }
-    if (start == (size_t)-1) return len;
-    const char* at = NULL;
-    const char* end = NULL;
-    for (size_t i = start + tl; i + 3 <= len; i++) {
-        if (html[i] == '@') at = html + i;
-        if (memcmp(html + i, "-->", 3) == 0) { end = html + i; break; }
-    }
-    if (!at || !end) return start;
-    const char* host = at + 1;
-    size_t hl = (size_t)(end - host);
-    int ok = 0;
-    cef_frame_t* frame = browser ? browser->get_main_frame(browser) : NULL;
-    if (frame) {
-        cef_string_userfree_t u = frame->get_url(frame);
-        if (u) {
-            cef_string_utf8_t url = {};
-            cef_string_utf16_to_utf8(u->str, u->length, &url);
-            const char* p = url.str ? strstr(url.str, "://") : NULL;
-            if (p) {
-                p += 3;
-                size_t n = strcspn(p, "/:?#@");
-                ok = hl > 0 && n == hl && strncasecmp(p, host, hl) == 0;
-            }
-            cef_string_utf8_clear(&url);
-            cef_string_userfree_free(u);
+    for (;;) {
+        size_t end = len;
+        while (end > 0 && (html[end - 1] == ' ' || html[end - 1] == '\n' ||
+                           html[end - 1] == '\r' || html[end - 1] == '\t')) {
+            end--;
         }
-        frame->base.release(&frame->base);
+        if (end < tl + 3 || memcmp(html + end - 3, "-->", 3) != 0) return len;
+        size_t start = (size_t)-1;
+        for (size_t i = end - 3 - tl + 1; i-- > 0;) {
+            if (memcmp(html + i, tag, tl) == 0) { start = i; break; }
+        }
+        if (start == (size_t)-1) return len;
+        const char* body = html + start + tl;
+        size_t bl = end - 3 - (start + tl);
+        // The trailer is this tag's comment only if it closes at the end.
+        for (size_t i = 0; i + 3 <= bl; i++) {
+            if (memcmp(body + i, "-->", 3) == 0) return len;
+        }
+        const char* at = NULL;
+        for (size_t i = bl; i-- > 0;) {
+            if (body[i] == '@') { at = body + i; break; }
+        }
+        if (at && wick_frame_host_is(browser, at + 1, (size_t)(body + bl - at - 1))) return len;
+        len = start;
     }
-    return ok ? len : start;
 }
 
 static int CEF_CALLBACK on_console_message(
