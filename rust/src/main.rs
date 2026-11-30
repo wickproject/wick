@@ -110,6 +110,9 @@ enum Command {
         /// Ignore robots.txt restrictions
         #[arg(long)]
         no_robots: bool,
+        /// Keep each whole page instead of only its main content
+        #[arg(long)]
+        full_page: bool,
     },
     /// Discover all URLs on a website
     Map {
@@ -266,7 +269,8 @@ async fn main() -> Result<()> {
                 !no_robots,
                 render_mode,
                 selector,
-                !full_page,
+                // The probe harness's content_bytes is a whole-page signal.
+                !full_page && !json,
             )
             .await?;
 
@@ -301,6 +305,7 @@ async fn main() -> Result<()> {
             max_pages,
             path_filter,
             no_robots,
+            full_page,
         } => {
             let client = engine::Client::new(proxy)?;
             let options = crawl::CrawlOptions {
@@ -309,7 +314,7 @@ async fn main() -> Result<()> {
                 format: extract::Format::Markdown,
                 respect_robots: !no_robots,
                 path_filter,
-                main_content: true,
+                main_content: !full_page,
             };
             let result = crawl::crawl(&client, &url, options).await?;
             let host = url::Url::parse(&url)

@@ -121,7 +121,11 @@ pub async fn crawl(
 
         // Cap per-page content at 10K chars
         let content = if with_media.len() > 10_000 {
-            let mut truncated = with_media[..10_000].to_string();
+            let mut cut = 10_000;
+            while !with_media.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let mut truncated = with_media[..cut].to_string();
             truncated.push_str("\n\n[... truncated]");
             truncated
         } else {

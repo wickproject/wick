@@ -99,7 +99,7 @@ wick crawl https://docs.example.com --depth 2 --max-pages 10
 | `max_pages` | number | `10` | Pages to fetch (max 50) |
 | `path_filter` | string | none | Only crawl paths starting with this prefix |
 | `format` | string | `"markdown"` | Output: `markdown`, `html`, or `text` |
-| `main_content` | bool | `true` | Only each page's main content |
+| `main_content` | bool | `true` | Only each page's main content (CLI: `--full-page` for whole pages) |
 | `respect_robots` | bool | `true` | Whether to respect robots.txt |
 
 ### `wick_map`
