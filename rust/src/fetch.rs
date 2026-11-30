@@ -235,6 +235,10 @@ pub async fn fetch(
     let status = resp.status;
     let body = resp.body;
     let content_type = resp.content_type;
+    // A CAPTCHA is solved for the page that served it, which after a
+    // redirect (example.com -> www.example.com) isn't the requested host;
+    // its cookies are kept for that host, which the retry reaches again.
+    let challenge_url = resp.final_url.unwrap_or_else(|| url.to_string());
 
     // CAPTCHA detection → auto-solve (BYO CapSolver key) or user-in-the-loop.
     if (status == 403 || status == 503) && is_challenge(&body) {
@@ -246,7 +250,7 @@ pub async fn fetch(
                 .filter(crate::captcha_auto::auto_solvable)
             {
                 tracing::info!("CAPTCHA detected on {}. Trying auto-solve via CapSolver...", host);
-                match crate::captcha_auto::solve(&cap_key, url, &detected).await {
+                match crate::captcha_auto::solve(&cap_key, &challenge_url, &detected).await {
                     Ok(()) => {
                         let retry = match client.get(url).await {
                             Ok(r) => r,
@@ -287,9 +291,10 @@ pub async fn fetch(
         }
 
         // 2. Interactive fallback: wick-captcha.
-        if captcha::is_available() {
+        // Only the Cronet client sends the cookies the solver collects.
+        if cfg!(feature = "cronet") && captcha::is_available() {
             tracing::info!("CAPTCHA detected on {}. Launching solver...", host);
-            match captcha::solve(url).await {
+            match captcha::solve(&challenge_url).await {
                 Ok(cookies) => {
                     tracing::info!("CAPTCHA solved! Got {} cookies. Retrying request...", cookies.len());
                     let retry = match client.get(url).await {
@@ -1194,7 +1199,6 @@ static CONNECTIVITY_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(Instant,
 /// on worker threads).
 static EFFECTIVE_PROXY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
-/// Record the effective proxy at startup. Idempotent — later calls are no-ops.
 /// The proxy fetches use: `--proxy` if given, else `WICK_PROXY`.
 pub fn effective_proxy() -> Option<String> {
     EFFECTIVE_PROXY
@@ -1204,6 +1208,7 @@ pub fn effective_proxy() -> Option<String> {
         .or_else(|| std::env::var("WICK_PROXY").ok().filter(|s| !s.is_empty()))
 }
 
+/// Record the effective proxy at startup. Idempotent — later calls are no-ops.
 pub fn set_proxy(proxy: Option<&str>) {
     let _ = EFFECTIVE_PROXY.set(proxy.map(|s| s.to_string()));
 }

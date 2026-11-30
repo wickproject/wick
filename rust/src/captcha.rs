@@ -33,13 +33,19 @@ pub fn get_cookies(host: &str) -> Vec<Cookie> {
 /// values are limited to cookie-safe characters, so a solver response
 /// can't inject other headers.
 pub fn store_cookie(host: &str, name: &str, value: &str) {
-    let safe = |s: &str, extra: &[u8]| {
-        !s.is_empty()
-            && s.len() <= 4096
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
-    };
+    // RFC 6265: a name is a token, a value is cookie-octets (printable
+    // ASCII except space, `"`, `,`, `;` and `\`).
+    let token = |b: u8| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b);
+    let octet = |b: u8| b.is_ascii_graphic() && !b"\",;\\".contains(&b);
     let domain = host.trim_start_matches('.').to_ascii_lowercase();
-    if !safe(&domain, b".-") || !safe(name, b"_-.") || !safe(value, b"_-.~+/=:%!*") {
+    let host_ok = !domain.is_empty() && domain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    if !host_ok
+        || name.is_empty()
+        || !name.bytes().all(token)
+        || value.is_empty()
+        || value.len() > 8192
+        || !value.bytes().all(octet)
+    {
         return;
     }
     let mut jar = COOKIE_JAR.lock().unwrap_or_else(|p| p.into_inner());

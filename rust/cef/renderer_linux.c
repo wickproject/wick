@@ -68,6 +68,9 @@ static long long g_ping_sent_ms = 0;
 // generation (a slow reply after the render moved on) are ignored.
 static int g_fallback_tried = 0;
 static int g_render_gen = 0;
+// Unanswered pings in a row: a busy page (a proof-of-work challenge) can
+// miss one, so only a second miss means scripts are blocked.
+static int g_ping_strikes = 0;
 static char* g_html = NULL;
 static size_t g_html_len = 0;
 static char g_cookie[2048] = {}; // Optional cookie to inject (e.g., datadome=...)
@@ -251,7 +254,7 @@ static void CEF_CALLBACK visitor_visit(cef_string_visitor_t* self,
 // Every dump above is injected JavaScript. A page served with a CSP
 // `sandbox` (raw.githubusercontent.com and others) runs none of it, so it
 // would never dump. A ping sent with the content poller tells whether
-// scripts run: if it hasn't come back after 4 s, or a dump never arrives
+// scripts run: if it hasn't come back after two tries 4 s apart, or a dump never arrives
 // by a timeout, take the frame's source through CEF instead.
 
 static long long wick_now_ms(void) {
@@ -299,8 +302,15 @@ static void wick_source_fallback(void) {
 }
 
 static int wick_scripts_blocked(void) {
-    return g_ping_sent_ms && !g_ping_seen && !g_fallback_tried &&
-           wick_now_ms() - g_ping_sent_ms >= 4000;
+    if (!g_ping_sent_ms || g_ping_seen || g_fallback_tried ||
+        wick_now_ms() - g_ping_sent_ms < 4000) {
+        return 0;
+    }
+    if (++g_ping_strikes < 2) {
+        wick_send_ping();  // one more chance: the page may just be busy
+        return 0;
+    }
+    return 1;
 }
 
 // ── Load handler ──────────────────────────────────────────────
@@ -656,6 +666,7 @@ int main(int argc, char* argv[]) {
     g_ping_sent_ms = 0;
     g_fallback_tried = 0;
     g_render_gen++;
+    g_ping_strikes = 0;
     int last_nav = g_nav_count;
     int total_ms = 0;
     const int absolute_timeout = 45000; // 45s absolute max
@@ -676,6 +687,9 @@ int main(int argc, char* argv[]) {
             post_load_ms = 0;
             poll_injected = 0;
             g_ping_sent_ms = 0;
+            g_fallback_tried = 0;
+            g_render_gen++;
+            g_ping_strikes = 0;
             g_click_x = -1;
             g_clicked = 0;
             fprintf(stderr, "wick-renderer: navigation %d detected (challenge reload?)\n",
@@ -809,6 +823,9 @@ int main(int argc, char* argv[]) {
                     g_load_done = 0;
                     poll_injected = 0;
                     g_ping_sent_ms = 0;
+                    g_fallback_tried = 0;
+                    g_render_gen++;
+                    g_ping_strikes = 0;
                 }
             }
 
@@ -912,6 +929,7 @@ int main(int argc, char* argv[]) {
         g_ping_sent_ms = 0;
         g_fallback_tried = 0;
         g_render_gen++;
+        g_ping_strikes = 0;
         int last_nav = g_nav_count;
         int total_ms = 0;
         // Bump outer caps when a selector gate is in play — see renderer.m.
@@ -932,6 +950,9 @@ int main(int argc, char* argv[]) {
                 post_load_ms = 0;
                 poll_injected = 0;
                 g_ping_sent_ms = 0;
+                g_fallback_tried = 0;
+                g_render_gen++;
+                g_ping_strikes = 0;
             }
 
             if (total_ms >= total_cap) {

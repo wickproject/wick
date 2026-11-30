@@ -53,6 +53,7 @@ impl Client {
                 status: resp.status_code,
                 body: resp.text(),
                 content_type: resp.content_type,
+                final_url: resp.final_url,
             };
             drop_if_challenged(sent, resp.status, resp.body.as_bytes());
             Ok(resp)
@@ -68,8 +69,9 @@ impl Client {
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
+            let final_url = (resp.url().as_str() != url).then(|| resp.url().to_string());
             let body = resp.text().await?;
-            Ok(HttpResponse { status, body, content_type })
+            Ok(HttpResponse { status, body, content_type, final_url })
         }
     }
 
@@ -147,6 +149,8 @@ pub struct HttpResponse {
     pub status: u16,
     pub body: String,
     pub content_type: Option<String>,
+    /// Where the request ended up after redirects, if it was redirected.
+    pub final_url: Option<String>,
 }
 
 pub struct RawResponse {

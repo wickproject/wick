@@ -210,6 +210,39 @@ async fn solve_with(api: &str, capsolver_key: &str, page_url: &str, captcha: &Ca
     Ok(())
 }
 
+/// wick's proxy URL in CapSolver's format, `[socks5:]host:port[:user:pass]`.
+/// None for a proxy CapSolver's servers can't reach (loopback, such as an
+/// SSH tunnel on localhost, or a private address) or one it can't parse.
+fn capsolver_proxy(proxy: &str) -> Option<String> {
+    let u = url::Url::parse(proxy).ok()?;
+    let prefix = match u.scheme() {
+        "socks5" | "socks5h" => "socks5:",
+        "http" | "https" => "",
+        _ => return None,
+    };
+    // For a non-special scheme such as socks5, the url crate keeps an IP
+    // literal as an opaque domain string, so parse it here.
+    let host_str = u.host_str()?.trim_start_matches('[').trim_end_matches(']');
+    let reachable = match host_str.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified())
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            !(ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00)
+        }
+        Err(_) => !host_str.eq_ignore_ascii_case("localhost") && !host_str.ends_with(".local"),
+    };
+    if !reachable {
+        return None;
+    }
+    let mut out = format!("{prefix}{host_str}:{}", u.port()?);
+    if !u.username().is_empty() {
+        let dec = |s: &str| urlencoding::decode(s).map(|c| c.into_owned()).unwrap_or_else(|_| s.to_string());
+        out.push_str(&format!(":{}:{}", dec(u.username()), dec(u.password().unwrap_or(""))));
+    }
+    Some(out)
+}
+
 /// The (name, value) of a DataDome solution cookie,
 /// "datadome=VALUE; Max-Age=...; Domain=.site; Path=/; Secure".
 fn parse_set_cookie(cookie: &str) -> Option<(String, String)> {
@@ -250,13 +283,8 @@ async fn solve_task(api: &str, capsolver_key: &str, page_url: &str, captcha: &Ca
                 "captchaUrl": captcha_url,
                 "userAgent": crate::engine::chrome_user_agent()
             });
-            if !proxy.is_empty() {
-                let proxy_clean = proxy
-                    .trim_start_matches("socks5://")
-                    .trim_start_matches("socks5h://")
-                    .trim_start_matches("http://")
-                    .trim_start_matches("https://");
-                task["proxy"] = serde_json::Value::String(proxy_clean.to_string());
+            if let Some(p) = capsolver_proxy(&proxy) {
+                task["proxy"] = serde_json::Value::String(p);
             }
             task
         },
@@ -362,6 +390,18 @@ mod tests {
         let c = "datadome=AbC~123_x; Max-Age=31536000; Domain=.example.com; Path=/; Secure; SameSite=Lax";
         assert_eq!(parse_set_cookie(c), Some(("datadome".into(), "AbC~123_x".into())));
         assert_eq!(parse_set_cookie("noequals; Path=/"), None);
+    }
+
+    #[test]
+    fn proxies_use_capsolvers_format_and_skip_unreachable_ones() {
+        assert_eq!(capsolver_proxy("socks5://user:p%40ss@203.0.113.5:1080").as_deref(), Some("socks5:203.0.113.5:1080:user:p@ss"));
+        assert_eq!(capsolver_proxy("http://proxy.example.com:8080").as_deref(), Some("proxy.example.com:8080"));
+        assert_eq!(capsolver_proxy("socks5://localhost:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://127.0.0.1:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://192.168.1.10:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://[::1]:1080"), None);
+        assert_eq!(capsolver_proxy("socks5://proxy.example.com"), None);
+        assert_eq!(capsolver_proxy(""), None);
     }
 
     #[test]
