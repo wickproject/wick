@@ -50,15 +50,13 @@ impl Client {
         #[cfg(feature = "cronet")]
         {
             let (resp, sent) = self.cronet_get(url).await?;
-            let document = crate::document::may_be_document(resp.content_type.as_deref())
-                .then(|| resp.body.clone());
-            let resp = HttpResponse {
-                status: resp.status_code,
-                body: resp.text(),
-                content_type: resp.content_type,
-                final_url: resp.final_url,
-                document,
-            };
+            let resp = HttpResponse::new(
+                url,
+                resp.status_code,
+                resp.body,
+                resp.content_type,
+                resp.final_url,
+            );
             drop_if_challenged(sent, resp.status, resp.body.as_bytes());
             Ok(resp)
         }
@@ -76,8 +74,7 @@ impl Client {
             let final_url = (resp.url().as_str() != url).then(|| resp.url().to_string());
             if crate::document::may_be_document(content_type.as_deref()) {
                 let bytes = resp.bytes().await?.to_vec();
-                let body = String::from_utf8_lossy(&bytes).into_owned();
-                return Ok(HttpResponse { status, body, content_type, final_url, document: Some(bytes) });
+                return Ok(HttpResponse::new(url, status, bytes, content_type, final_url));
             }
             let body = resp.text().await?;
             Ok(HttpResponse { status, body, content_type, final_url, document: None })
@@ -164,10 +161,45 @@ pub struct HttpResponse {
     pub content_type: Option<String>,
     /// Where the request ended up after redirects, if it was redirected.
     pub final_url: Option<String>,
-    /// The raw body, kept when the Content-Type says it may be a PDF or
-    /// Office document (see `document::may_be_document`), which `body`'s
-    /// UTF-8 decoding would corrupt.
-    pub document: Option<Vec<u8>>,
+    /// A PDF or Office document in a successful response, with its raw
+    /// bytes, which UTF-8 decoding would corrupt. `body` is empty then.
+    pub document: Option<(crate::document::Kind, Vec<u8>)>,
+}
+
+impl HttpResponse {
+    /// From a raw body: a document (see `document::detect`) keeps its
+    /// bytes; anything else is decoded as UTF-8.
+    fn new(
+        requested: &str,
+        status: u16,
+        bytes: Vec<u8>,
+        content_type: Option<String>,
+        final_url: Option<String>,
+    ) -> Self {
+        let kind = if (200..300).contains(&status)
+            && crate::document::may_be_document(content_type.as_deref())
+        {
+            let urls: Vec<url::Url> = [final_url.as_deref(), Some(requested)]
+                .into_iter()
+                .flatten()
+                .filter_map(|u| url::Url::parse(u).ok())
+                .collect();
+            let refs: Vec<&url::Url> = urls.iter().collect();
+            crate::document::detect(content_type.as_deref(), &refs, &bytes)
+        } else {
+            None
+        };
+        match kind {
+            Some(k) => Self { status, body: String::new(), content_type, final_url, document: Some((k, bytes)) },
+            None => {
+                let body = match String::from_utf8(bytes) {
+                    Ok(s) => s,
+                    Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                };
+                Self { status, body, content_type, final_url, document: None }
+            }
+        }
+    }
 }
 
 pub struct RawResponse {
