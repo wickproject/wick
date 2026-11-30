@@ -339,7 +339,7 @@ fn xvfb_running() -> bool {
 
 /// The protocol marker the current renderer source carries (renderer.m,
 /// renderer_linux.c). A renderer without it predates AWS WAF token reuse.
-const RENDERER_PROTOCOL: &[u8] = b"WICK_RENDERER_PROTOCOL=v4-waf-token";
+const RENDERER_PROTOCOL: &[u8] = b"WICK_RENDERER_PROTOCOL=v5-source-fallback";
 
 /// True when the renderer in use is one `wick install cef` manages (under
 /// ~/.wick/cef) and is older than this wick's renderer protocol, so that

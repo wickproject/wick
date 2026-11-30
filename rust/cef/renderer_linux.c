@@ -33,7 +33,7 @@
 // Linux mirrors the macOS marker so the installer grep-check works
 // identically across both platforms.
 __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
-    "WICK_RENDERER_PROTOCOL=v4-waf-token";
+    "WICK_RENDERER_PROTOCOL=v5-source-fallback";
 // The rendered DOM, plus AWS WAF's challenge token when the page holds one,
 // as a trailing comment that wick strips (see rust/src/waf_token.rs). Wick
 // sends the token on later network-stack requests to the same site, so only
@@ -61,6 +61,9 @@ static int g_click_x = -1;
 static int g_click_y = -1;
 static int g_clicked = 0;
 static char g_click_prefix[48];
+// Ping state for pages that block scripts (see wick_send_ping).
+static int g_ping_seen = 0;
+static long long g_ping_sent_ms = 0;
 static char* g_html = NULL;
 static size_t g_html_len = 0;
 static char g_cookie[2048] = {}; // Optional cookie to inject (e.g., datadome=...)
@@ -176,6 +179,7 @@ static int CEF_CALLBACK on_console_message(
     size_t cplen = strlen(g_click_prefix);
     if (utf8.length > cplen &&
         strncmp(utf8.str, g_click_prefix, cplen) == 0) {
+        g_ping_seen = 1;  // any message from our injected scripts
         // Parse "x,y" coordinates
         int x = 0, y = 0;
         if (sscanf(utf8.str + cplen, "%d,%d", &x, &y) == 2) {
@@ -224,6 +228,51 @@ static void CEF_CALLBACK visitor_visit(cef_string_visitor_t* self,
 }
 
 static cef_string_visitor_t g_html_visitor;
+
+// ── Pages that block scripts ──────────────────────────────────
+// Every dump above is injected JavaScript. A page served with a CSP
+// `sandbox` (raw.githubusercontent.com and others) runs none of it, so it
+// would never dump. A ping sent with the content poller tells whether
+// scripts run: if it hasn't come back after 2.5 s, or a dump never arrives
+// by a timeout, take the frame's source through CEF instead.
+
+static long long wick_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void wick_send_ping(void) {
+    g_ping_seen = 0;
+    g_ping_sent_ms = 0;
+    if (!g_browser) return;
+    cef_frame_t* f = g_browser->get_main_frame(g_browser);
+    if (!f) return;
+    char js[128];
+    snprintf(js, sizeof(js), "console.log('%sping');", g_click_prefix);
+    cef_string_t cef_js = {};
+    cef_string_utf8_to_utf16(js, strlen(js), &cef_js);
+    f->execute_java_script(f, &cef_js, NULL, 0);
+    cef_string_clear(&cef_js);
+    f->base.release(&f->base);
+    g_ping_sent_ms = wick_now_ms();
+}
+
+static void wick_source_fallback(void) {
+    if (g_source_done || !g_browser) return;
+    cef_frame_t* f = g_browser->get_main_frame(g_browser);
+    if (!f) return;
+    f->get_source(f, &g_html_visitor);
+    f->base.release(&f->base);
+    for (int i = 0; i < 300 && !g_source_done; i++) {
+        cef_do_message_loop_work();
+        usleep(10000);
+    }
+}
+
+static int wick_scripts_blocked(void) {
+    return g_ping_sent_ms && !g_ping_seen && wick_now_ms() - g_ping_sent_ms >= 2500;
+}
 
 // ── Load handler ──────────────────────────────────────────────
 
@@ -577,6 +626,7 @@ int main(int argc, char* argv[]) {
     int post_load_ms = 0;
     const int tick_ms = 50;
     int poll_injected = 0;
+    g_ping_sent_ms = 0;
     int last_nav = g_nav_count;
     int total_ms = 0;
     const int absolute_timeout = 45000; // 45s absolute max
@@ -584,6 +634,10 @@ int main(int argc, char* argv[]) {
     while (!g_source_done) {
         cef_do_message_loop_work();
         usleep(tick_ms * 1000);
+        if (wick_scripts_blocked()) {
+            wick_source_fallback();
+            if (g_source_done) break;
+        }
         total_ms += tick_ms;
 
         // Detect page reload (AWS WAF challenge, DataDome redirect, etc.)
@@ -618,6 +672,7 @@ int main(int argc, char* argv[]) {
                     cef_do_message_loop_work();
                     usleep(10000);
                 }
+                wick_source_fallback();
             }
             break;
         }
@@ -662,6 +717,7 @@ int main(int argc, char* argv[]) {
                     frame->execute_java_script(frame, &cef_js, NULL, 0);
                     cef_string_clear(&cef_js);
                 }
+                wick_send_ping();
                 poll_injected = 1;
             }
 
@@ -747,6 +803,7 @@ int main(int argc, char* argv[]) {
                     cef_do_message_loop_work();
                     usleep(10000);
                 }
+                wick_source_fallback();
                 break;
             }
         }
@@ -821,6 +878,7 @@ int main(int argc, char* argv[]) {
         // Smart content polling (same as one-shot but outputs length-prefixed)
         int post_load_ms = 0;
         int poll_injected = 0;
+        g_ping_sent_ms = 0;
         int last_nav = g_nav_count;
         int total_ms = 0;
         // Bump outer caps when a selector gate is in play — see renderer.m.
@@ -830,6 +888,10 @@ int main(int argc, char* argv[]) {
         while (!g_source_done) {
             cef_do_message_loop_work();
             usleep(50 * 1000);
+            if (wick_scripts_blocked()) {
+                wick_source_fallback();
+                if (g_source_done) break;
+            }
             total_ms += 50;
 
             if (g_nav_count != last_nav) {
@@ -855,6 +917,7 @@ int main(int argc, char* argv[]) {
                         cef_do_message_loop_work();
                         usleep(10000);
                     }
+                    wick_source_fallback();
                 }
                 break;
             }
@@ -903,6 +966,7 @@ int main(int argc, char* argv[]) {
                         f->execute_java_script(f, &cef_js, NULL, 0);
                         cef_string_clear(&cef_js);
                     }
+                    wick_send_ping();
                     poll_injected = 1;
                 }
 
@@ -924,6 +988,7 @@ int main(int argc, char* argv[]) {
                         cef_do_message_loop_work();
                         usleep(10000);
                     }
+                    wick_source_fallback();
                     break;
                 }
             }
