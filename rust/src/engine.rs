@@ -82,9 +82,9 @@ impl Client {
     async fn cronet_get(&self, url: &str) -> Result<(cronet::Response, Option<(String, String)>)> {
         let mut url = url.to_string();
         let mut redirected = false;
-        // Chrome's limit, which Cronet applied before wick followed
-        // cross-origin redirects itself.
-        for _ in 0..20 {
+        // Chrome allows 20 redirects. This counts only the cross-origin
+        // ones wick follows; Cronet follows same-origin ones itself.
+        for _ in 0..=20 {
             let host = url_host(&url);
             let sent = https_token(&url);
             let mut headers: Vec<(&str, &str)> = chrome_header_pairs();
@@ -188,6 +188,7 @@ fn drop_if_challenged(sent: Option<(String, String)>, status: u16, body: &[u8]) 
     }
 }
 
+#[cfg_attr(not(feature = "cronet"), allow(dead_code))]
 fn url_host(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(str::to_string)
 }

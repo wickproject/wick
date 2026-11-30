@@ -376,7 +376,7 @@ pub async fn fetch(
     // Cronet blocked but CEF might work — escalate if available, or
     // offer to install CEF on the spot in interactive sessions. The
     // captcha branch above falls through here when CEF could help.
-    if (status == 403 || status == 503) && escalated_from.is_none() {
+    if is_block_status(status) && escalated_from.is_none() {
         if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential).await {
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
@@ -397,7 +397,7 @@ pub async fn fetch(
         }
     }
 
-    if status == 403 || status == 503 {
+    if is_block_status(status) {
         let timing_ms = start.elapsed().as_millis() as u64;
         analytics::report_failure(host, status, "blocked");
         analytics::report_fetch(FetchEvent {
@@ -487,6 +487,8 @@ pub async fn fetch(
     // second auto-escalation trigger alongside 403/503.
     let js_shell = is_js_required_shell(&body);
     if escalated_from.is_none() && js_shell {
+        // Clear any stale record, so only this render can vouch below.
+        let _ = crate::waf_token::render_earned_token(host);
         if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential).await {
             let extracted = extract::extract(&html, &parsed, format)?;
             let content = append_media(&extracted.content, &html, &parsed);
@@ -1056,7 +1058,7 @@ pub async fn fetch_html(
         }
     };
     let timing_ms = start.elapsed().as_millis() as u64;
-    let blocked = matches!(resp.status, 403 | 503);
+    let blocked = is_block_status(resp.status);
 
     // Cronet got blocked but CEF is available — escalate, mirroring fetch().
     // Without this, crawl/map silently fail on JS-heavy or stealth-required
@@ -1378,6 +1380,12 @@ fn record_strategy(host: Option<&str>, strategy: &str, needs_residential: bool, 
     if let Some(host) = host {
         site_cache::record(host, strategy, needs_residential, time_ms);
     }
+}
+
+/// A status that means a bot block, which CEF may get past: 403, 503, and
+/// LinkedIn's 999.
+fn is_block_status(status: u16) -> bool {
+    matches!(status, 403 | 503 | 999)
 }
 
 /// A URL whose path names a data file (Reddit's `.json` listings, RSS and

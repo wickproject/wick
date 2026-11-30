@@ -62,12 +62,16 @@ fn valid_host(host: &str) -> bool {
 /// trailer names none). A dump without a trailer (an older renderer, or a
 /// site without AWS WAF) is left as it is.
 pub(crate) fn take_from_render(html: &mut String, requested_host: &str) {
-    if let Some((host, token)) = parse_trailer(html, requested_host) {
+    let parsed = parse_trailer(html, requested_host);
+    // Only Cronet builds send tokens (see engine.rs), so only they keep one.
+    if !cfg!(feature = "cronet") {
+        return;
+    }
+    if let Some((host, token)) = parsed {
         if store(&host, &token) {
-            EARNED
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(key(requested_host), Instant::now());
+            let mut earned = EARNED.lock().unwrap_or_else(|p| p.into_inner());
+            earned.retain(|_, t| t.elapsed() < Duration::from_secs(60));
+            earned.insert(key(requested_host), Instant::now());
         }
     }
 }
@@ -78,8 +82,9 @@ static EARNED: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Whether a render requested for `host` saved a token in the last
-/// minute. A fetch that escalated past an AWS WAF challenge uses it to
-/// decide whether Cronet can get the next page.
+/// minute, clearing the record. A fetch that escalates past an AWS WAF
+/// challenge calls it once before its render (to clear a stale record)
+/// and once after, to decide whether Cronet can get the next page.
 pub(crate) fn render_earned_token(host: &str) -> bool {
     let mut earned = EARNED.lock().unwrap_or_else(|p| p.into_inner());
     earned.retain(|_, t| t.elapsed() < Duration::from_secs(60));
@@ -119,23 +124,37 @@ fn store(host: &str, token: &str) -> bool {
     saved && token_for(host).as_deref() == Some(token)
 }
 
-/// The last read of the token file, reused while its mtime is unchanged:
-/// `token_for` runs on every https request.
-static CACHE: std::sync::LazyLock<Mutex<Option<(SystemTime, HashMap<String, Entry>)>>> =
+/// The last read of the token file, reused while the file is unchanged:
+/// `token_for` runs on every https request. Every write renames a new file
+/// into place, so the inode changes even when the mtime doesn't.
+type Stamp = (SystemTime, u64);
+static CACHE: std::sync::LazyLock<Mutex<Option<(Stamp, HashMap<String, Entry>)>>> =
     std::sync::LazyLock::new(|| Mutex::new(None));
 
-/// The live token for `host`, if there is one.
+fn stamp(m: &std::fs::Metadata) -> Option<Stamp> {
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(m);
+    #[cfg(not(unix))]
+    let ino = m.len();
+    Some((m.modified().ok()?, ino))
+}
+
+/// The live token for `host`, if there is one. Always none without Cronet.
 pub(crate) fn token_for(host: &str) -> Option<String> {
+    if !cfg!(feature = "cronet") {
+        return None;
+    }
     let p = path()?;
-    let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?;
+    let st = stamp(&std::fs::metadata(&p).ok()?)?;
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.as_ref().is_none_or(|(t, _)| *t != mtime) {
-        *cache = Some((mtime, read(&p)));
+    if cache.as_ref().is_none_or(|(s, _)| *s != st) {
+        *cache = Some((st, read(&p)));
     }
     let e = cache.as_ref()?.1.get(&key(host))?;
     (valid_token(&e.token) && now().saturating_sub(e.saved_at) < MAX_AGE_SECS).then(|| e.token.clone())
 }
 
+#[cfg_attr(not(feature = "cronet"), allow(dead_code))]
 /// Drop `host`'s token if it is still `token`: the site challenged a
 /// request that carried it. A newer token another fetch saved meanwhile is
 /// kept.
@@ -202,6 +221,7 @@ fn with_tokens(f: impl FnOnce(&mut HashMap<String, Entry>) -> bool) {
     map.retain(|_, e| valid_token(&e.token) && t.saturating_sub(e.saved_at) < MAX_AGE_SECS);
     if f(&mut map) || map.len() != before {
         write(&p, &map);
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
