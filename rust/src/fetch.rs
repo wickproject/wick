@@ -169,6 +169,7 @@ pub async fn fetch(
     }
     let cef_first = render == RenderMode::Cef
         || (render == RenderMode::Auto
+            && !is_data_path(&parsed)
             && should_use_cef_first(
                 rule.as_ref().map(|r| r.render.as_str()),
                 cached.as_ref().map(|s| s.strategy.as_str()),
@@ -515,12 +516,28 @@ pub async fn fetch(
         } else {
             content.push_str(CEF_NEEDED_HINT);
         }
+    } else if js_shell && render != RenderMode::Cronet {
+        content.push_str(
+            "\n\n---\n*Note: this page returned a JavaScript-only shell or a bot \
+             challenge, and rendering it in Chromium (CEF) failed. Retry with \
+             render='cef'.*\n",
+        );
+    } else if js_shell {
+        content.push_str(
+            "\n\n---\n*Note: this page returned a JavaScript-only shell or a bot \
+             challenge. render='cronet' skips the Chromium renderer that could \
+             load it.*\n",
+        );
     }
     let timing_ms = start.elapsed().as_millis() as u64;
-    site_cache::record(host, "cronet", false, timing_ms);
+    // A shell isn't the page: don't teach the cache that Cronet works here,
+    // and don't count it as a success.
+    if !js_shell {
+        site_cache::record(host, "cronet", false, timing_ms);
+    }
     analytics::report_fetch(FetchEvent {
-        host, strategy: "cronet", escalated_from,
-        ok: true, status, timing_ms,
+        host, strategy: if js_shell { "cronet-js-shell" } else { "cronet" }, escalated_from,
+        ok: !js_shell, status, timing_ms,
     });
     Ok(FetchResult {
         content, title: extracted.title,
@@ -1320,9 +1337,23 @@ fn is_js_required_shell(body: &str) -> bool {
         "when you have eliminated the javascript",       // Google "Sherlock" variant — Maps and a few others
         "we need to verify that you're not a robot",     // AWS WAF challenge (IMDb, Amazon), served as HTTP 202
         "we need to verify that you’re not a robot",     // AWS WAF (curly apostrophe)
-        "nameditem(\"solution\")",                       // Reddit proof-of-work interstitial
     ];
-    SIGNALS.iter().any(|s| lower.contains(s))
+    // Reddit's proof-of-work page: a script fills a "solution" field and
+    // submits the form. The title check keeps other pages that read a form
+    // field of that name from matching.
+    let reddit_pow = lower.contains("nameditem(\"solution\")") && lower.contains("<title>reddit</title>");
+    reddit_pow || SIGNALS.iter().any(|s| lower.contains(s))
+}
+
+/// A URL whose path names a data file (Reddit's `.json` listings, RSS and
+/// Atom feeds, sitemaps). A curated or cached CEF-first rule is for the
+/// site's pages; rendering a data file in Chromium would turn it into its
+/// viewer's HTML.
+fn is_data_path(u: &url::Url) -> bool {
+    let path = u.path().to_ascii_lowercase();
+    [".json", ".rss", ".xml", ".atom", ".txt", ".csv"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
 }
 
 /// Decide whether to try CEF first, consulting the curated rule (highest
@@ -1492,6 +1523,23 @@ mod tests {
             async function(){var e=document.forms[0];e.elements.namedItem("solution").value=n,
             e.requestSubmit()},{once:!0});</script><main><div class='logo'></div></main>"#;
         assert!(is_js_required_shell(body));
+    }
+
+    #[test]
+    fn js_shell_ignores_other_solution_fields() {
+        let body = r#"<title>Puzzle 12</title><script>
+            form.elements.namedItem("solution").value = answer;</script>"#;
+        assert!(!is_js_required_shell(body));
+    }
+
+    #[test]
+    fn data_paths_skip_cef_first() {
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        assert!(is_data_path(&u("https://www.reddit.com/r/rust/.json")));
+        assert!(is_data_path(&u("https://www.reddit.com/r/rust/.rss?limit=5")));
+        assert!(is_data_path(&u("https://example.com/sitemap.XML")));
+        assert!(!is_data_path(&u("https://www.reddit.com/r/rust/")));
+        assert!(!is_data_path(&u("https://example.com/json")));
     }
 
     #[test]

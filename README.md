@@ -171,7 +171,7 @@ All endpoints return JSON. [Full API docs](https://getwick.dev/docs.html#api-ser
 
 ## How well it works
 
-**Real use, last 30 days** (Wick's anonymous telemetry, to November 29, 2026): of 8,675 fetches across 2,505 sites, 89.6% returned the page. About 3% were blocked (403, 429, 503 or a CAPTCHA). The rest were mostly 404s and network errors. [Live per-site stats](https://getwick.dev/stats.html).
+**Real use, last 30 days** (Wick's anonymous telemetry, to November 29, 2026): of 8,577 fetches across 2,479 sites, 89.6% got a successful response. That overstates a little: until 0.13.7, a challenge page served with a success status counted as a success, and at least 1.2% of fetches were AWS WAF challenges (HTTP 202). About 3% were blocked outright (403, 429, 503 or a CAPTCHA). Most of the rest were 404s and network errors. [Live per-site stats](https://getwick.dev/stats.html).
 
 **25 bot-protected sites** (November 29, 2026; Wick 0.13.7 on macOS from a home connection). A site passes when Wick returns HTTP 200 with the real page, not a challenge, a block or a sign-in wall.
 
