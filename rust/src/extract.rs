@@ -110,22 +110,24 @@ fn with_safety_net(
 /// against the requested URL, which is wrong after a redirect).
 fn main_html(html: &str) -> Option<String> {
     let doc = scraper::Html::parse_document(html);
-    let words = |s: &str| s.split_whitespace().count();
+    // Sizes count non-whitespace characters, not words: Chinese, Japanese
+    // and Thai don't put spaces between words.
+    let size = |s: &str| s.chars().filter(|c| !c.is_whitespace()).count();
     let article_sel = scraper::Selector::parse("article").ok()?;
     // Top-level <article>s only: one nested in another is part of it.
-    let article_words: Vec<usize> = doc
+    let article_sizes: Vec<usize> = doc
         .select(&article_sel)
         .filter(|a| {
             !a.ancestors()
                 .filter_map(scraper::ElementRef::wrap)
                 .any(|p| p.value().name() == "article")
         })
-        .map(|a| a.text().map(words).sum())
+        .map(|a| a.text().map(size).sum())
         .collect();
     let declared = declares_article(&doc);
-    if article_words.len() >= 2 {
-        let total: usize = article_words.iter().sum();
-        let top = article_words.iter().copied().max().unwrap_or(0);
+    if article_sizes.len() >= 2 {
+        let total: usize = article_sizes.iter().sum();
+        let top = article_sizes.iter().copied().max().unwrap_or(0);
         let one_dominates = top * 10 >= total * 6;
         if !(declared && one_dominates) {
             return None;
@@ -136,26 +138,26 @@ fn main_html(html: &str) -> Option<String> {
         return None;
     }
     let article = r.parse().ok()?;
-    let readable_words = words(&article.text_content);
-    if readable_words < 50 {
+    let readable_size = size(&article.text_content);
+    if readable_size < 250 {
         return None;
     }
     let main_sel = scraper::Selector::parse("main, [role=main]").ok()?;
     let mains: Vec<_> = doc.select(&main_sel).collect();
     if let [main] = mains.as_slice() {
         let junk_sel = scraper::Selector::parse("script, style, noscript, template").ok()?;
-        let all: usize = main.text().map(words).sum();
+        let all: usize = main.text().map(size).sum();
         let junk: usize = main
             .select(&junk_sel)
             .flat_map(|e| e.text())
-            .map(words)
+            .map(size)
             .sum();
-        let main_words = all.saturating_sub(junk);
-        if main_words >= readable_words && main_words * 4 <= readable_words * 5 {
+        let main_size = all.saturating_sub(junk);
+        if main_size >= readable_size && main_size * 4 <= readable_size * 5 {
             return Some(main.html());
         }
     }
-    (article_words.len() == 1 || declared).then(|| article.content.to_string())
+    (article_sizes.len() == 1 || declared).then(|| article.content.to_string())
 }
 
 /// Whether the page says it's an article: `og:type` "article", or a
@@ -289,6 +291,23 @@ mod tests {
         assert!(main.contains("storyword"));
         assert!(!main.contains("menuword"), "{main}");
         assert!(md(&html, false).contains("menuword"));
+    }
+
+    #[test]
+    fn prose_without_spaces_is_still_an_article() {
+        // Paragraphs over Readability's 140-character minimum, as a real
+        // article's are.
+        let sentence = "本文は日本語で書かれた記事であり、単語の間に空白はありません。それでも、読者にとっては十分な長さの内容です。";
+        let para = format!("<p>{}</p>", sentence.repeat(3));
+        let html = format!(
+            r#"<html><head><title>記事</title><meta property="og:type" content="article"></head><body>
+            <div class="menu">{}</div><div class="story">{}</div></body></html>"#,
+            links(30, "menuword"),
+            para.repeat(20)
+        );
+        let main = md(&html, true);
+        assert!(main.contains("本文は"));
+        assert!(!main.contains("menuword"), "{main}");
     }
 
     #[test]
