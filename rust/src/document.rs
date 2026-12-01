@@ -76,21 +76,35 @@ pub fn detect(content_type: Option<&str>, urls: &[&url::Url], bytes: &[u8]) -> O
     if labeled.is_none() && !generic(&mime) {
         return None;
     }
+    // What the label or an extension in `urls` names, for containers whose
+    // contents don't say (a broken file, an encrypted one) or aren't read.
+    let named = labeled.or_else(|| {
+        urls.iter().find_map(|u| match extension(u).as_str() {
+            "docx" => Some(Kind::Docx),
+            "xlsx" => Some(Kind::Xlsx),
+            "pptx" => Some(Kind::Pptx),
+            "doc" => Some(Kind::Doc),
+            "xls" => Some(Kind::Xls),
+            "ppt" => Some(Kind::Ppt),
+            _ => None,
+        })
+    });
+    let ooxml = |k: &Kind| matches!(k, Kind::Docx | Kind::Xlsx | Kind::Pptx);
+    // Over the size limit `convert` refuses a document without parsing it,
+    // so a container already named isn't parsed here either.
+    let named_and_too_big = named.is_some() && bytes.len() > MAX_BYTES;
     // Containers first: one can hold a PDF, whose marker may then be near
     // the start.
-    let ooxml_label = labeled.filter(|k| matches!(k, Kind::Docx | Kind::Xlsx | Kind::Pptx));
-    // Over the size limit, `convert` refuses the file without parsing it,
-    // so neither does this.
-    let parse = bytes.len() <= MAX_BYTES;
     if bytes.starts_with(b"PK\x03\x04") {
-        if !parse {
-            return ooxml_label;
+        let named_ooxml = named.filter(ooxml);
+        if named_and_too_big {
+            return named_ooxml;
         }
         // The package's own main part: a file embedded in it (an .xlsx
         // chart in a .pptx) is one entry, its parts aren't.
         let Ok(zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
-            // A broken file labeled as Office: converting it reports why.
-            return ooxml_label;
+            // A broken file named as Office: converting it reports why.
+            return named_ooxml;
         };
         return [
             ("word/document.xml", Kind::Docx),
@@ -100,12 +114,14 @@ pub fn detect(content_type: Option<&str>, urls: &[&url::Url], bytes: &[u8]) -> O
         .into_iter()
         .find(|(name, _)| zip.index_for_name(name).is_some())
         .map(|(_, k)| k)
-        .or(ooxml_label);
+        .or(named_ooxml);
     }
     if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        if named_and_too_big {
+            return named;
+        }
         // A stream at the root: an embedded object's sit in its storage.
-        let cfb = parse.then(|| office_oxide::cfb::CfbReader::new(std::io::Cursor::new(bytes)));
-        if let Some(Ok(cfb)) = cfb {
+        if let Ok(cfb) = office_oxide::cfb::CfbReader::new(std::io::Cursor::new(bytes)) {
             let root = [
                 ("WordDocument", Kind::Doc),
                 ("Workbook", Kind::Xls),
@@ -118,15 +134,9 @@ pub fn detect(content_type: Option<&str>, urls: &[&url::Url], bytes: &[u8]) -> O
                 return Some(k);
             }
         }
-        if let Some(k @ (Kind::Doc | Kind::Xls | Kind::Ppt)) = labeled {
-            return Some(k);
-        }
-        return urls.iter().find_map(|u| match extension(u).as_str() {
-            "doc" => Some(Kind::Doc),
-            "xls" => Some(Kind::Xls),
-            "ppt" => Some(Kind::Ppt),
-            _ => None,
-        });
+        // No telling stream: a password-protected .docx, .xlsx or .pptx is
+        // an OLE file too. Converting it reports that it can't be read.
+        return named;
     }
     if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
         return Some(Kind::Pdf);
@@ -281,7 +291,9 @@ fn join_pages<E: std::fmt::Display>(
     for (i, page) in pages.enumerate() {
         match page {
             Ok(p) => {
-                read += 1;
+                if !p.trim().is_empty() {
+                    read += 1;
+                }
                 out.push(p);
             }
             Err(e) => {
@@ -425,6 +437,40 @@ mod tests {
         assert_eq!(detect(None, &[&u], broken), None);
     }
 
+    #[tokio::test]
+    async fn an_encrypted_office_file_is_reported() {
+        // Password-protected OOXML: an OLE file with the encrypted package.
+        let enc = ole_with(&["EncryptionInfo", "EncryptedPackage"]);
+        let bin = Some("application/octet-stream");
+        let k = detect(bin, &[&url("https://x.org/budget.xlsx")], &enc).unwrap();
+        assert_eq!(k, Kind::Xlsx);
+        assert!(convert(k, enc.clone(), Format::Markdown).await.is_err());
+        let docx = Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        assert_eq!(detect(docx, &[&url("https://x.org/d")], &enc), Some(Kind::Docx));
+        // Nothing names it: not claimed.
+        assert_eq!(detect(bin, &[&url("https://x.org/d")], &enc), None);
+    }
+
+    #[test]
+    fn an_unnamed_container_is_read_whatever_its_size() {
+        // Past the limit, with no label or extension: the directory is
+        // still read, so the file is recognized (and `convert` refuses it).
+        let huge = {
+            use std::io::Write;
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored)
+                .large_file(true);
+            w.start_file("xl/workbook.xml", opts).unwrap();
+            w.start_file("xl/media/big.bin", opts).unwrap();
+            w.write_all(&vec![0u8; MAX_BYTES]).unwrap();
+            w.finish().unwrap().into_inner()
+        };
+        assert!(huge.len() > MAX_BYTES);
+        let bin = Some("application/octet-stream");
+        assert_eq!(detect(bin, &[&url("https://x.org/dl")], &huge), Some(Kind::Xlsx));
+    }
+
     #[test]
     fn recognizes_chromiums_pdf_viewer() {
         let shell = r#"<html><head></head><body style="margin:0px"><embed name="4AD9" width="100%" height="100%" src="about:blank" type="application/pdf" internalid="4AD9"></body></html>"#;
@@ -454,6 +500,9 @@ mod tests {
         assert_eq!(out, "one\n---\n*[Page 2 couldn't be read.]*\n---\nthree");
         let none: Vec<std::result::Result<String, &str>> = vec![Err("a"), Err("b")];
         assert!(join_pages(none.into_iter(), "\n").is_err());
+        // Blank pages and failed ones: no text at all, so an error.
+        let blank_and_bad = vec![Ok(String::new()), Err("broken font")];
+        assert!(join_pages(blank_and_bad.into_iter(), "\n").is_err());
     }
 
     #[test]
