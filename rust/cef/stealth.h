@@ -308,14 +308,21 @@ static const char* STEALTH_JS =
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include "include/capi/cef_app_capi.h"
 #include "include/capi/cef_browser_capi.h"
+#include "include/capi/cef_devtools_message_observer_capi.h"
+#include "include/capi/cef_registration_capi.h"
 #include "include/cef_version_info.h"
 #ifdef __APPLE__
 #include <sys/sysctl.h>
+#else
+#include <sys/utsname.h>
 #endif
 
-// The three brands in Chrome's order, as JSON objects with `ver_fmt`
-// filling each version ("%d" for the major, or the full version).
+// The three brands in Chrome's order, as a JSON array: with major versions,
+// or with `full` (the full version) for the full version list.
 static void wick_brand_json(char* out, size_t cap, int major, const char* full) {
     static const char* chars[11] = {" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"};
     static const char* greases[3] = {"8", "99", "24"};
@@ -336,24 +343,29 @@ static void wick_brand_json(char* out, size_t cap, int major, const char* full) 
     snprintf(out, cap, "[%s,%s,%s]", slots[0], slots[1], slots[2]);
 }
 
-// The OS version Chrome reports: macOS's product version as x.y.z, and
-// empty on Linux, as Chrome sends there.
+// The OS version Chrome reports, as x.y.z: macOS's product version, or on
+// Linux the kernel's (what Chromium's SysInfo returns there).
 static void wick_platform_version(char* out, size_t cap) {
     out[0] = 0;
+    int a = 0, b = 0, c = 0;
 #ifdef __APPLE__
     char v[32] = {0};
     size_t len = sizeof(v) - 1;
     if (sysctlbyname("kern.osproductversion", v, &len, NULL, 0) != 0) return;
-    int a = 0, b = 0, c = 0;
     sscanf(v, "%d.%d.%d", &a, &b, &c);
-    snprintf(out, cap, "%d.%d.%d", a, b, c);
+#else
+    struct utsname u;
+    if (uname(&u) != 0) return;
+    sscanf(u.release, "%d.%d.%d", &a, &b, &c);
 #endif
+    snprintf(out, cap, "%d.%d.%d", a, b, c);
 }
 
-static void wick_apply_ua_override(cef_browser_t* browser) {
-    if (!browser) return;
-    cef_browser_host_t* host = browser->get_host(browser);
-    if (!host) return;
+// The override's JSON params (without braces' outer message), built once.
+static char g_wick_ua_params[1800];
+
+static void wick_build_ua_params(void) {
+    if (g_wick_ua_params[0]) return;
     int major = cef_version_info(4);
     char full[48];
     snprintf(full, sizeof(full), "%d.%d.%d.%d", major, cef_version_info(5),
@@ -368,7 +380,11 @@ static void wick_apply_ua_override(cef_browser_t* browser) {
     const char* platform = "macOS";
 #else
     const char* ua_os = "X11; Linux x86_64";
+#if defined(__aarch64__)
+    const char* nav_platform = "Linux aarch64";
+#else
     const char* nav_platform = "Linux x86_64";
+#endif
     const char* platform = "Linux";
 #endif
 #if defined(__aarch64__) || defined(__arm64__)
@@ -376,17 +392,137 @@ static void wick_apply_ua_override(cef_browser_t* browser) {
 #else
     const char* arch = "x86";
 #endif
-    static int msg_id = 900000;
-    char msg[2048];
-    int n = snprintf(msg, sizeof(msg),
-        "{\"id\":%d,\"method\":\"Emulation.setUserAgentOverride\",\"params\":{"
-        "\"userAgent\":\"Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36\","
+    snprintf(g_wick_ua_params, sizeof(g_wick_ua_params),
+        "{\"userAgent\":\"Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36\","
         "\"acceptLanguage\":\"en-US,en\",\"platform\":\"%s\","
-        "\"userAgentMetadata\":{\"brands\":%s,\"fullVersionList\":%s,\"platform\":\"%s\","
-        "\"platformVersion\":\"%s\",\"architecture\":\"%s\",\"bitness\":\"64\",\"model\":\"\","
-        "\"mobile\":false,\"wow64\":false}}}",
-        msg_id++, ua_os, major, nav_platform, brands, full_list, platform, pv, arch);
-    if (n > 0 && (size_t)n < sizeof(msg)) {
-        host->send_dev_tools_message(host, msg, (size_t)n);
+        "\"userAgentMetadata\":{\"brands\":%s,\"fullVersionList\":%s,\"fullVersion\":\"%s\","
+        "\"platform\":\"%s\",\"platformVersion\":\"%s\",\"architecture\":\"%s\",\"bitness\":\"64\","
+        "\"model\":\"\",\"mobile\":false,\"wow64\":false,\"formFactors\":[\"Desktop\"]}}",
+        ua_os, major, nav_platform, brands, full_list, full, platform, pv, arch);
+}
+
+// memmem, which glibc declares only under _GNU_SOURCE.
+static const char* wick_find(const char* hay, size_t hay_len, const char* needle) {
+    size_t n = strlen(needle);
+    if (n == 0 || hay_len < n) return NULL;
+    for (size_t i = 0; i + n <= hay_len; i++) {
+        if (hay[i] == needle[0] && memcmp(hay + i, needle, n) == 0) return hay + i;
     }
+    return NULL;
+}
+
+// One DevTools command, to the page (session NULL) or an attached target.
+static int wick_devtools_send(cef_browser_t* browser, const char* session,
+                              const char* method, const char* params) {
+    static int msg_id = 900000;
+    cef_browser_host_t* host = browser->get_host(browser);
+    if (!host) return -1;
+    int id = msg_id;
+    char msg[2400];
+    int n;
+    if (session) {
+        n = snprintf(msg, sizeof(msg), "{\"id\":%d,\"sessionId\":\"%s\",\"method\":\"%s\",\"params\":%s}",
+                     msg_id++, session, method, params);
+    } else {
+        n = snprintf(msg, sizeof(msg), "{\"id\":%d,\"method\":\"%s\",\"params\":%s}",
+                     msg_id++, method, params);
+    }
+    if (n > 0 && (size_t)n < sizeof(msg) && !host->send_dev_tools_message(host, msg, (size_t)n)) {
+        fprintf(stderr, "wick-renderer: DevTools %s not sent\n", method);
+    }
+    host->base.release(&host->base);
+    return id;
+}
+
+// Not waitForDebuggerOnStart: CEF doesn't resume a target paused that way
+// (Runtime.runIfWaitingForDebugger succeeds, but its scripts never run). The
+// attach event comes as the target is created, before its document
+// commits, so the override still precedes the target's scripts.
+static const char* WICK_AUTO_ATTACH =
+    "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}";
+
+// The id of the page's first override, and whether DevTools has answered
+// it (see wick_apply_ua_override).
+static int g_wick_ua_first_id = -1;
+static int g_wick_ua_acked = 0;
+
+// A target the page opened (a cross-site iframe, a worker): give it the
+// override, and attach to an iframe's own children the same way.
+static int CEF_CALLBACK wick_on_devtools_message(cef_dev_tools_message_observer_t* self,
+                                                 cef_browser_t* browser,
+                                                 const void* message, size_t size) {
+    (void)self;
+    const char* m = (const char*)message;
+    if (!g_wick_ua_acked && g_wick_ua_first_id >= 0) {
+        char id[24];
+        snprintf(id, sizeof(id), "\"id\":%d,", g_wick_ua_first_id);
+        if (wick_find(m, size, id)) g_wick_ua_acked = 1;
+    }
+    if (!wick_find(m, size, "\"method\":\"Target.attachedToTarget\"")) return 0;
+    const char* params = wick_find(m, size, "\"params\":{");
+    if (!params) return 0;
+    const char* end = m + size;
+    const char* sid = wick_find(params, (size_t)(end - params), "\"sessionId\":\"");
+    if (!sid) return 0;
+    sid += 13;
+    const char* sid_end = memchr(sid, '"', (size_t)(end - sid));
+    if (!sid_end || sid_end - sid >= 128) return 0;
+    char session[128];
+    memcpy(session, sid, (size_t)(sid_end - sid));
+    session[sid_end - sid] = 0;
+    const char* type = wick_find(params, (size_t)(end - params), "\"type\":\"");
+    int frame = type && (strncmp(type + 8, "iframe\"", 7) == 0 || strncmp(type + 8, "page\"", 5) == 0);
+    wick_build_ua_params();
+    // Frames take the Emulation override (it reaches navigator in the
+    // page); workers have no Emulation domain, and Network's covers them.
+    wick_devtools_send(browser, session,
+                       frame ? "Emulation.setUserAgentOverride" : "Network.setUserAgentOverride",
+                       g_wick_ua_params);
+    if (frame) wick_devtools_send(browser, session, "Target.setAutoAttach", WICK_AUTO_ATTACH);
+    return 0;
+}
+
+static void CEF_CALLBACK wick_obs_add_ref(cef_base_ref_counted_t* b) { (void)b; }
+static int CEF_CALLBACK wick_obs_release(cef_base_ref_counted_t* b) { (void)b; return 1; }
+static int CEF_CALLBACK wick_obs_has_one(cef_base_ref_counted_t* b) { (void)b; return 1; }
+static int CEF_CALLBACK wick_obs_has_any(cef_base_ref_counted_t* b) { (void)b; return 1; }
+static cef_dev_tools_message_observer_t g_wick_devtools_observer;
+static cef_registration_t* g_wick_devtools_registration;
+
+// Once per browser, when it's created: the observer above, then the
+// override and auto-attach on the page itself.
+static void wick_setup_ua_override(cef_browser_t* browser) {
+    if (!browser) return;
+    cef_browser_host_t* host = browser->get_host(browser);
+    if (!host) return;
+    if (!g_wick_devtools_registration) {
+        memset(&g_wick_devtools_observer, 0, sizeof(g_wick_devtools_observer));
+        g_wick_devtools_observer.base.size = sizeof(g_wick_devtools_observer);
+        g_wick_devtools_observer.base.add_ref = wick_obs_add_ref;
+        g_wick_devtools_observer.base.release = wick_obs_release;
+        g_wick_devtools_observer.base.has_one_ref = wick_obs_has_one;
+        g_wick_devtools_observer.base.has_at_least_one_ref = wick_obs_has_any;
+        g_wick_devtools_observer.on_dev_tools_message = wick_on_devtools_message;
+        g_wick_devtools_registration =
+            host->add_dev_tools_message_observer(host, &g_wick_devtools_observer);
+    }
+    host->base.release(&host->base);
+    wick_build_ua_params();
+    g_wick_ua_first_id =
+        wick_devtools_send(browser, NULL, "Emulation.setUserAgentOverride", g_wick_ua_params);
+    wick_devtools_send(browser, NULL, "Target.setAutoAttach", WICK_AUTO_ATTACH);
+}
+
+// Before each load. DevTools messages are asynchronous, and a browser's
+// first navigation could otherwise commit before its override applies (its
+// scripts then see CEF's default brands): the first load waits, at most 3
+// seconds, for DevTools to answer the override.
+static void wick_apply_ua_override(cef_browser_t* browser) {
+    if (!browser) return;
+    for (int i = 0; i < 300 && !g_wick_ua_acked && g_wick_ua_first_id >= 0; i++) {
+        cef_do_message_loop_work();
+        usleep(10000);
+    }
+    wick_build_ua_params();
+    wick_devtools_send(browser, NULL, "Emulation.setUserAgentOverride", g_wick_ua_params);
 }

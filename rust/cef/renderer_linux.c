@@ -447,7 +447,7 @@ static void CEF_CALLBACK on_after_created(cef_life_span_handler_t* self,
     g_browser = browser;
     // Before the first navigation; each load sets it again, since DevTools
     // messages are asynchronous.
-    wick_apply_ua_override(browser);
+    wick_setup_ua_override(browser);
 }
 
 static int CEF_CALLBACK do_close(cef_life_span_handler_t* self,
