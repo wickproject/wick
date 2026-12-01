@@ -59,7 +59,9 @@ static BROWSER: std::sync::LazyLock<tokio::sync::Mutex<Option<Arc<Browser>>>> =
 
 struct Browser {
     child: Mutex<Child>,
-    writer: Mutex<std::io::PipeWriter>,
+    /// Commands for the writer thread, so a write to a pipe Chrome has
+    /// stopped reading blocks that thread rather than a runtime worker.
+    writer: std::sync::mpsc::Sender<Vec<u8>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     next_id: AtomicU64,
     /// The user agent and client-hint metadata of a regular (not headless)
@@ -101,11 +103,11 @@ impl Browser {
         }
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(id, tx);
-        {
-            let mut w = self.writer.lock().unwrap_or_else(|p| p.into_inner());
-            let mut bytes = serde_json::to_vec(&msg)?;
-            bytes.push(0);
-            w.write_all(&bytes).context("Chrome closed its DevTools pipe")?;
+        let mut bytes = serde_json::to_vec(&msg)?;
+        bytes.push(0);
+        if self.writer.send(bytes).is_err() {
+            self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+            bail!("Chrome closed its DevTools pipe");
         }
         let reply = match tokio::time::timeout(limit, rx).await {
             Ok(Ok(v)) => v,
@@ -143,7 +145,9 @@ pub fn profile_dir() -> Result<PathBuf> {
 /// browser per profile, so `~/.wick/chrome-profile` goes to the first Wick
 /// process to lock it (the lock lasts as long as the process), and any
 /// other (a second MCP server, a `wick fetch` beside it) gets a profile of
-/// its own in the temp directory, without the saved cookies.
+/// its own, `~/.wick/chrome-profiles/<pid>`, without the saved cookies. (In
+/// the user's home, not a shared temp directory another user could plant a
+/// profile in.)
 fn claimed_profile() -> Result<PathBuf> {
     static CLAIM: std::sync::OnceLock<Option<(PathBuf, Option<std::fs::File>)>> =
         std::sync::OnceLock::new();
@@ -165,24 +169,20 @@ fn claimed_profile() -> Result<PathBuf> {
         Some(if locked {
             (shared, lock)
         } else {
-            remove_stale_temp_profiles();
-            (std::env::temp_dir().join(format!("wick-chrome-{}", std::process::id())), None)
+            let own = shared.with_file_name("chrome-profiles");
+            remove_stale_profiles(&own);
+            (own.join(std::process::id().to_string()), None)
         })
     });
     claim.as_ref().map(|(p, _)| p.clone()).ok_or_else(|| anyhow!("no HOME"))
 }
 
-/// Delete temp profiles (`wick-chrome-<pid>`) of Wick processes that have
-/// exited.
-fn remove_stale_temp_profiles() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+/// Delete the profiles in `dir` (named by process id) of Wick processes that
+/// have exited.
+fn remove_stale_profiles(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
-        let name = e.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|n| n.strip_prefix("wick-chrome-"))
-            .and_then(|p| p.parse::<libc::pid_t>().ok())
-        else {
+        let Some(pid) = e.file_name().to_str().and_then(|p| p.parse::<libc::pid_t>().ok()) else {
             continue;
         };
         // SAFETY: signal 0 only checks whether the process exists.
@@ -225,6 +225,9 @@ async fn launch() -> Result<Browser> {
     cmd.args([
         "--headless",
         "--remote-debugging-pipe",
+        // DevTools control sets navigator.webdriver, an explicit
+        // automation signal; a regular Chrome reports false.
+        "--disable-blink-features=AutomationControlled",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
@@ -289,9 +292,21 @@ async fn launch() -> Result<Browser> {
         replies.lock().unwrap_or_else(|p| p.into_inner()).clear();
     });
 
+    let (writer, commands) = std::sync::mpsc::channel::<Vec<u8>>();
+    let write_failed = pending.clone();
+    std::thread::spawn(move || {
+        let mut w = cmd_w;
+        for bytes in commands {
+            if w.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+        // Dropping the pipe tells Chrome to exit; nothing more will answer.
+        write_failed.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    });
     let mut b = Browser {
         child: Mutex::new(child),
-        writer: Mutex::new(cmd_w),
+        writer,
         pending,
         next_id: AtomicU64::new(1),
         ua_override: Value::Null,
@@ -669,12 +684,13 @@ mod tests {
             return;
         }
         let html = render(
-            "data:text/html,<script>document.title=navigator.userAgent</script><p id=x>hi</p>",
+            "data:text/html,<p id=x>hi</p><p id=wd></p><script>document.getElementById('wd').textContent='webdriver='+navigator.webdriver</script>",
             Some("#x"),
         )
         .await
         .unwrap();
         assert!(html.contains("<p id=\"x\">hi</p>"), "{html}");
+        assert!(html.contains("webdriver=false"), "{html}");
         assert!(!html.contains("Headless"), "{html}");
     }
 }
