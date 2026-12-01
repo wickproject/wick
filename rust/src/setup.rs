@@ -2,86 +2,6 @@ use anyhow::Result;
 use std::path::PathBuf;
 use std::process::Command;
 
-const CEF_VERSION: &str = "0.1.0";
-const CEF_BUNDLE_SHA256: &str = "b2530de3015612797021b672712984aa1efff5d0e20ff2a3ef68fda801c87a38";
-
-/// Download and install the CEF renderer bundle for JavaScript rendering.
-pub fn install_cef() -> Result<()> {
-    let wick_bin = std::env::current_exe()?;
-    let install_dir = wick_bin.parent().ok_or_else(|| anyhow::anyhow!("no parent dir"))?;
-    let app_dir = install_dir.join("wick-renderer.app");
-
-    if app_dir.exists() {
-        println!("CEF renderer already installed at {}", app_dir.display());
-        return Ok(());
-    }
-
-    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let platform = match (os, arch) {
-        ("macos", "aarch64") => "darwin-arm64",
-        _ => anyhow::bail!("CEF bundle not available for {}-{}. Only macOS arm64 is currently supported.", os, arch),
-    };
-
-    let url = format!(
-        "https://github.com/wickproject/wick/releases/download/v{}/wick-cef-{}.tar.gz",
-        CEF_VERSION, platform
-    );
-
-    let tmp_dir = install_dir.join(".wick-cef-download");
-    std::fs::create_dir_all(&tmp_dir)?;
-    let tarball = tmp_dir.join("wick-cef.tar.gz");
-
-    println!("Downloading CEF renderer (~121MB)...");
-    let status = Command::new("curl")
-        .args(["-fL", "--progress-bar", "-o"])
-        .arg(&tarball)
-        .arg(&url)
-        .status()?;
-
-    if !status.success() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        anyhow::bail!("Download failed. Check your internet connection and try again.");
-    }
-
-    // Verify checksum
-    println!("Verifying checksum...");
-    let output = Command::new("shasum")
-        .args(["-a", "256"])
-        .arg(&tarball)
-        .output()?;
-    let hash = String::from_utf8_lossy(&output.stdout);
-    let actual = hash.split_whitespace().next().unwrap_or("");
-    if actual != CEF_BUNDLE_SHA256 {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        anyhow::bail!(
-            "Checksum mismatch!\n  Expected: {}\n  Got:      {}\nThe download may be corrupted.",
-            CEF_BUNDLE_SHA256, actual
-        );
-    }
-    println!("Checksum OK.");
-
-    // Extract
-    println!("Extracting...");
-    let status = Command::new("tar")
-        .args(["xzf"])
-        .arg(&tarball)
-        .arg("-C")
-        .arg(install_dir)
-        .status()?;
-
-    if !status.success() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        anyhow::bail!("Extraction failed");
-    }
-
-    // Cleanup
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-
-    println!("CEF renderer installed at {}", app_dir.display());
-    println!("JavaScript rendering is now available for wick_fetch.");
-    Ok(())
-}
-
 /// The command MCP clients should run to start Wick's MCP server.
 struct McpCommand {
     command: String,
@@ -126,41 +46,127 @@ fn mcp_command() -> Result<McpCommand> {
     Ok(McpCommand { command: exe.to_string_lossy().into_owned(), args: serve.to_vec() })
 }
 
-pub fn setup() -> Result<()> {
+pub async fn setup() -> Result<()> {
     let cmd = mcp_command()?;
 
     // Try claude CLI first
     if setup_claude_cli(&cmd).is_ok() {
         println!("Configured Wick for Claude Code (via claude mcp add)");
-        println!();
-        println!("Wick is ready. If it saves you time, a star helps:");
-        println!("  https://github.com/wickproject/wick");
-        return Ok(());
+    } else {
+        let mut configured = false;
+
+        if setup_claude_json(&cmd).is_ok() {
+            println!("Configured Wick for Claude Code (via ~/.claude.json)");
+            configured = true;
+        }
+
+        if setup_cursor(&cmd).is_ok() {
+            println!("Configured Wick for Cursor");
+            configured = true;
+        }
+
+        if !configured {
+            anyhow::bail!(
+                "no MCP clients found — install Claude Code or Cursor, then run 'wick setup' again"
+            );
+        }
     }
 
-    let mut configured = false;
-
-    if setup_claude_json(&cmd).is_ok() {
-        println!("Configured Wick for Claude Code (via ~/.claude.json)");
-        configured = true;
-    }
-
-    if setup_cursor(&cmd).is_ok() {
-        println!("Configured Wick for Cursor");
-        configured = true;
-    }
-
-    if !configured {
-        anyhow::bail!(
-            "no MCP clients found — install Claude Code or Cursor, then run 'wick setup' again"
-        );
-    }
+    offer_renderer().await;
 
     println!();
     println!("Wick is ready. If it saves you time, a star helps:");
     println!("  https://github.com/wickproject/wick");
 
     Ok(())
+}
+
+/// What `wick setup` offers for the CEF renderer.
+#[derive(Debug, PartialEq, Eq)]
+enum RendererOffer {
+    Install,
+    Update,
+}
+
+/// The offer for this machine: install the renderer when it can be
+/// installed here and isn't, update one `wick install cef` manages that
+/// predates this release. Nothing for a renderer that's present but can't
+/// start (`wick status` says why) or that's current.
+fn renderer_offer(installable: bool, present: bool, outdated: bool) -> Option<RendererOffer> {
+    match (installable, present, outdated) {
+        (true, false, _) => Some(RendererOffer::Install),
+        (true, true, true) => Some(RendererOffer::Update),
+        _ => None,
+    }
+}
+
+/// The question `wick setup` asks, or the hint it prints when it can't ask.
+fn renderer_offer_text(offer: &RendererOffer, chrome: bool) -> String {
+    match offer {
+        RendererOffer::Install => {
+            let meanwhile = if chrome {
+                " Until then, Wick uses your Google Chrome for those pages."
+            } else {
+                ""
+            };
+            format!(
+                "Wick's Chromium renderer reads pages that are blocked or need JavaScript \
+                 (about a 130 MB download).{meanwhile}"
+            )
+        }
+        RendererOffer::Update => {
+            "An update to Wick's Chromium renderer is available (Chromium 158).".to_string()
+        }
+    }
+}
+
+/// Offer to install (or update) the CEF renderer: a question in a terminal,
+/// a hint otherwise. Declining, or a failed install, doesn't fail setup.
+async fn offer_renderer() {
+    use std::io::IsTerminal;
+    let Some(offer) = renderer_offer(
+        crate::pro::cef_installable(),
+        crate::cef::renderer_present(),
+        crate::cef::renderer_outdated(),
+    ) else {
+        return;
+    };
+    println!();
+    println!("{}", renderer_offer_text(&offer, crate::chrome::is_available()));
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        println!("Install it with: wick install cef");
+        return;
+    }
+    let question = match offer {
+        RendererOffer::Install => "Install it now? [Y/n] ",
+        RendererOffer::Update => "Update it now? [Y/n] ",
+    };
+    if !ask_yes(question) {
+        println!("Skipped. Run 'wick install cef' any time.");
+        return;
+    }
+    crate::pro::CLI_INSTALL.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Err(e) = crate::pro::activate(None).await {
+        println!("The renderer didn't install: {e}");
+        println!("Wick works without it. Try again with: wick install cef");
+    }
+}
+
+/// A yes/no question on the terminal: yes on Enter, no on end of input
+/// (Ctrl-D, a closed stdin) or an error.
+fn ask_yes(question: &str) -> bool {
+    use std::io::Write;
+    print!("{question}");
+    let _ = std::io::stdout().flush();
+    is_yes(&mut std::io::stdin().lock())
+}
+
+fn is_yes(input: &mut impl std::io::BufRead) -> bool {
+    let mut line = String::new();
+    match input.read_line(&mut line) {
+        Ok(0) | Err(_) => false,
+        Ok(_) => matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes"),
+    }
 }
 
 fn setup_claude_cli(cmd: &McpCommand) -> Result<()> {
@@ -248,4 +254,37 @@ fn home_dir() -> Result<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offers_the_renderer_only_where_it_helps() {
+        assert_eq!(renderer_offer(true, false, false), Some(RendererOffer::Install));
+        assert_eq!(renderer_offer(true, true, true), Some(RendererOffer::Update));
+        // Current, or present but unable to start: nothing to offer.
+        assert_eq!(renderer_offer(true, true, false), None);
+        // No prebuilt renderer for this platform.
+        assert_eq!(renderer_offer(false, false, false), None);
+    }
+
+    #[test]
+    fn enter_is_yes_but_end_of_input_is_no() {
+        let answer = |s: &str| is_yes(&mut std::io::Cursor::new(s.as_bytes()));
+        assert!(answer("\n"));
+        assert!(answer("Y\n"));
+        assert!(answer("yes\n"));
+        assert!(!answer("n\n"));
+        assert!(!answer("nope\n"));
+        assert!(!answer(""));
+    }
+
+    #[test]
+    fn the_install_offer_mentions_chrome_when_it_covers_meanwhile() {
+        let with = renderer_offer_text(&RendererOffer::Install, true);
+        assert!(with.contains("130 MB") && with.contains("Google Chrome"), "{with}");
+        assert!(!renderer_offer_text(&RendererOffer::Install, false).contains("Chrome"));
+    }
 }
