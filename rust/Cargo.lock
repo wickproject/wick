@@ -3412,7 +3412,7 @@ checksum = "d4ca08e5ef825b65b056d9efbd95c8750683f0a6d0466d02e96dc2e4e360f3d2"
 
 [[package]]
 name = "wick"
-version = "0.13.15"
+version = "0.13.16"
 dependencies = [
  "anyhow",
  "axum",

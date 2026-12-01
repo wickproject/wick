@@ -33,7 +33,7 @@
 // Linux mirrors the macOS marker so the installer grep-check works
 // identically across both platforms.
 __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
-    "WICK_RENDERER_PROTOCOL=v5-source-fallback";
+    "WICK_RENDERER_PROTOCOL=v6-cef158";
 // The rendered DOM, plus AWS WAF's challenge token when the page holds one,
 // as a trailing comment that wick strips (see rust/src/waf_token.rs). Wick
 // sends the token on later network-stack requests to the same site, so only

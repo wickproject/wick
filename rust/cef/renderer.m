@@ -22,8 +22,11 @@
 //                  macOS: --use-mock-keychain (no keychain password prompt).
 //   v5-source-fallback : a page that runs no scripts (CSP sandbox) is read
 //                  through CEF's get_source instead of returning nothing.
+//   v6-cef158    : built against CEF 158 (Chromium 158), up from 144. The
+//                  protocol is unchanged; the marker moves so installed
+//                  CEF 144 renderers are rebuilt.
 __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
-    "WICK_RENDERER_PROTOCOL=v5-source-fallback";
+    "WICK_RENDERER_PROTOCOL=v6-cef158";
 // The rendered DOM, plus AWS WAF's challenge token when the page holds one,
 // as a trailing comment that wick strips (see rust/src/waf_token.rs). Wick
 // sends the token on later network-stack requests to the same site, so only

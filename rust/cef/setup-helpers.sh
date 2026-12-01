@@ -5,7 +5,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CEF_DIR="$(ls -d "$SCRIPT_DIR"/cef_binary_144* 2>/dev/null | head -1)"
+CEF_DIR="$(ls -d "$SCRIPT_DIR"/cef_binary_*_macosarm64_minimal 2>/dev/null | head -1)"
 
 if [ -z "$CEF_DIR" ]; then
     echo "Error: CEF distribution not found in $SCRIPT_DIR"
@@ -18,7 +18,7 @@ echo "Setting up CEF helper bundles in $DEST..."
 
 # Compile helper binary
 echo "Compiling wick Helper..."
-clang -DCEF_API_VERSION=14400 \
+clang -DCEF_API_VERSION=15800 \
     -o "$SCRIPT_DIR/wick_helper" \
     "$SCRIPT_DIR/helper.m" \
     -I"$CEF_DIR" \

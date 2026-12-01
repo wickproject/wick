@@ -20,7 +20,7 @@
 set -euo pipefail
 
 WICK_DIR="/opt/wick"
-CEF_VERSION="144.0.18+gc5b2ec2+chromium-144.0.7559.246"
+CEF_VERSION="158.0.6+g23f1736+chromium-158.0.8127.89"
 CEF_PLATFORM="linux64"
 # Resolve script directory before any cd
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || SCRIPT_DIR=""
@@ -166,7 +166,7 @@ fi
 # Force-rebuild when the installed renderer is from a version before the
 # current stdin protocol. Mirror of the macOS installer logic — keeps
 # wick + renderer in sync without manual cleanup.
-RENDERER_PROTOCOL="v5-source-fallback"
+RENDERER_PROTOCOL="v6-cef158"
 RENDERER_NEEDS_BUILD=0
 if [[ ! -f "$WICK_DIR/wick-renderer" ]]; then
     RENDERER_NEEDS_BUILD=1
@@ -227,7 +227,7 @@ if [[ "$RENDERER_NEEDS_BUILD" -eq 1 ]]; then
 
         if [[ -n "$RENDERER_SRC" ]]; then
             gcc -o wick-renderer "$RENDERER_SRC/renderer_linux.c" \
-                -DCEF_API_VERSION=14400 \
+                -DCEF_API_VERSION=15800 \
                 -I"$CEF_DIR" \
                 -I"$RENDERER_SRC" \
                 -L. -lcef \
@@ -235,7 +235,7 @@ if [[ "$RENDERER_NEEDS_BUILD" -eq 1 ]]; then
                 -pthread
 
             gcc -o wick-helper "$RENDERER_SRC/helper_linux.c" \
-                -DCEF_API_VERSION=14400 \
+                -DCEF_API_VERSION=15800 \
                 -I"$CEF_DIR" \
                 -I"$RENDERER_SRC" \
                 -L. -lcef \

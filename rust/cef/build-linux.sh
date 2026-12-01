@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-CEF_VERSION="144.0.18+gc5b2ec2+chromium-144.0.7559.246"
+CEF_VERSION="158.0.6+g23f1736+chromium-158.0.8127.89"
 CEF_PLATFORM="linux64"
 CEF_DIR="cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal"
 CEF_URL="https://cef-builds.spotifycdn.com/cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal.tar.bz2"
@@ -27,7 +27,7 @@ fi
 
 echo "Building wick-renderer..."
 gcc -o wick-renderer renderer_linux.c \
-    -DCEF_API_VERSION=14400 \
+    -DCEF_API_VERSION=15800 \
     -I"$CEF_DIR" \
     -L"$CEF_DIR/Release" \
     -lcef \
@@ -37,7 +37,7 @@ gcc -o wick-renderer renderer_linux.c \
 
 echo "Building wick-helper..."
 gcc -o wick-helper helper_linux.c \
-    -DCEF_API_VERSION=14400 \
+    -DCEF_API_VERSION=15800 \
     -I"$CEF_DIR" \
     -L"$CEF_DIR/Release" \
     -lcef \

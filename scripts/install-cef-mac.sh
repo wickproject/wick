@@ -16,7 +16,7 @@
 set -euo pipefail
 
 WICK_DIR="$HOME/.wick/cef"
-CEF_VERSION="144.0.18+gc5b2ec2+chromium-144.0.7559.246"
+CEF_VERSION="158.0.6+g23f1736+chromium-158.0.8127.89"
 CEF_PLATFORM="macosarm64"
 
 red()   { echo -e "\033[0;31m$*\033[0m"; }
@@ -81,7 +81,7 @@ RAW_BASE="https://raw.githubusercontent.com/wickproject/wick/${WICK_VERSION}/rus
 # below; install-cef-mac.sh greps the installed binary for it and treats
 # a missing marker as "stale, must rebuild" — keeps wick + renderer in
 # sync without forcing all users to manually `rm -rf ~/.wick/cef`.
-RENDERER_PROTOCOL="v5-source-fallback"
+RENDERER_PROTOCOL="v6-cef158"
 RENDERER_BIN="$APP_DIR/Contents/MacOS/wick-renderer"
 NEEDS_BUILD=0
 if [[ ! -f "$RENDERER_BIN" ]]; then
@@ -186,7 +186,7 @@ if [[ "$NEEDS_BUILD" -eq 1 ]]; then
 
     # Build renderer
     clang -o /tmp/wick-renderer-build "$RENDERER_SRC/renderer.m" \
-        -DCEF_API_VERSION=14400 \
+        -DCEF_API_VERSION=15800 \
         -I"$WICK_DIR/$CEF_DIR" \
         -F"$WICK_DIR/$CEF_DIR/Release" \
         -framework "Chromium Embedded Framework" \
