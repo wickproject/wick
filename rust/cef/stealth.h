@@ -447,7 +447,7 @@ static int g_wick_ua_first_id = -1;
 static int g_wick_ua_acked = 0;
 
 // A target the page opened (a cross-site iframe, a worker): give it the
-// override, and attach to an iframe's own children the same way.
+// override, and attach to its own children the same way.
 static int CEF_CALLBACK wick_on_devtools_message(cef_dev_tools_message_observer_t* self,
                                                  cef_browser_t* browser,
                                                  const void* message, size_t size) {
@@ -478,7 +478,9 @@ static int CEF_CALLBACK wick_on_devtools_message(cef_dev_tools_message_observer_
     wick_devtools_send(browser, session,
                        frame ? "Emulation.setUserAgentOverride" : "Network.setUserAgentOverride",
                        g_wick_ua_params);
-    if (frame) wick_devtools_send(browser, session, "Target.setAutoAttach", WICK_AUTO_ATTACH);
+    // Auto-attach covers a target's direct children only: every attached
+    // target (an iframe's iframes, a worker's own workers) needs it too.
+    wick_devtools_send(browser, session, "Target.setAutoAttach", WICK_AUTO_ATTACH);
     return 0;
 }
 
