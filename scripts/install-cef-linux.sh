@@ -21,6 +21,9 @@ set -euo pipefail
 
 WICK_DIR="/opt/wick"
 CEF_VERSION="158.0.6+g23f1736+chromium-158.0.8127.89"
+# Optional (legacy Pro builds); set here so every step can test it under
+# set -u, also when the wick binary is already installed.
+WICK_KEY="${WICK_KEY:-}"
 CEF_PLATFORM="linux64"
 # Resolve script directory before any cd
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || SCRIPT_DIR=""
@@ -62,7 +65,6 @@ echo ""
 if [[ ! -f "$WICK_DIR/wick" ]]; then
     echo "Downloading wick binary..."
     # Download from getwick.dev with API key (Pro customers)
-    WICK_KEY="${WICK_KEY:-}"
     if [[ -n "$WICK_KEY" ]] && curl -fL -o wick-pro.tar.gz \
         "https://releases.getwick.dev/releases/${WICK_KEY}/wick-pro-linux-${ARCH}.tar.gz" < /dev/null 2>/dev/null \
         && tar tzf wick-pro.tar.gz &>/dev/null; then
@@ -123,45 +125,35 @@ fi
 
 CEF_DIR="cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal"
 
-# libcef.so of another CEF version (an older install) is replaced, and the
-# renderer is built against this version's headers, so both must match.
-if [[ ! -f "$WICK_DIR/libcef.so" || "$(cat "$WICK_DIR/.cef-version" 2>/dev/null)" != "$CEF_VERSION" || ! -d "$WICK_DIR/$CEF_DIR" ]]; then
-    # Primary: download pre-stripped CEF from our R2 (~115MB bz2, already stripped)
-    if [[ -n "$WICK_KEY" ]] && curl -fL -o cef-runtime.tar.bz2 \
-        "https://releases.getwick.dev/releases/${WICK_KEY}/cef-runtime-linux-${ARCH}.tar.bz2" 2>/dev/null \
-        && tar tjf cef-runtime.tar.bz2 &>/dev/null; then
-        echo "Downloading CEF runtime (~115MB, pre-stripped)..."
-        tar xjf cef-runtime.tar.bz2
-        rm -f cef-runtime.tar.bz2
-        echo "  CEF runtime installed."
-    fi
-    # The runtime's URL names no CEF version: use it only if it is this one.
-    if [[ ! -d "$CEF_DIR" ]]; then
-        rm -f cef-runtime.tar.bz2 2>/dev/null
-        # Fallback: download from Spotify CDN (unstripped, ~110MB bz2 → 1.5GB)
-        echo "Downloading CEF from upstream (~110MB)..."
-        curl -fL --progress-bar -o cef.tar.bz2 \
-            "https://cef-builds.spotifycdn.com/cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal.tar.bz2"
-        tar xjf cef.tar.bz2
-        rm -f cef.tar.bz2
+# The SDK for this CEF version: its headers build the renderer, and its
+# Release/ and Resources/ files are the runtime. (Always from upstream: the
+# keyed R2 runtime's URL names no CEF version, and it has no headers.)
+if [[ ! -f "$CEF_DIR/Release/libcef.so" ]]; then
+    echo "Downloading CEF ${CEF_VERSION%%+*} from upstream (~340MB)..."
+    curl -fL --progress-bar -o cef.tar.bz2 \
+        "https://cef-builds.spotifycdn.com/cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal.tar.bz2"
+    tar xjf cef.tar.bz2
+    rm -f cef.tar.bz2
+fi
 
-        # Copy and strip CEF runtime files
-        echo "Setting up CEF runtime files..."
-        cp -f "$CEF_DIR/Release/libcef.so" .
-        cp -f "$CEF_DIR/Release/libEGL.so" . 2>/dev/null || true
-        cp -f "$CEF_DIR/Release/libGLESv2.so" . 2>/dev/null || true
-        cp -f "$CEF_DIR/Release/libvk_swiftshader.so" . 2>/dev/null || true
-        cp -f "$CEF_DIR/Release/libvulkan.so.1" . 2>/dev/null || true
-        cp -f "$CEF_DIR/Release/v8_context_snapshot.bin" .
-        cp -f "$CEF_DIR/Resources/icudtl.dat" .
-        cp -f "$CEF_DIR/Resources/resources.pak" .
-        cp -f "$CEF_DIR/Resources/chrome_100_percent.pak" .
-        cp -f "$CEF_DIR/Resources/chrome_200_percent.pak" .
-        cp -rf "$CEF_DIR/Resources/locales" .
-        strip libcef.so libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1 2>/dev/null || true
-        echo "  CEF stripped and installed."
-    fi
+# The runtime beside the renderer, replaced when it is another CEF version
+# (an older install). The stamp is written only once it's in place.
+if [[ ! -f "$WICK_DIR/libcef.so" || "$(cat "$WICK_DIR/.cef-version" 2>/dev/null)" != "$CEF_VERSION" ]]; then
+    echo "Setting up CEF runtime files..."
+    cp -f "$CEF_DIR/Release/libcef.so" .
+    cp -f "$CEF_DIR/Release/libEGL.so" . 2>/dev/null || true
+    cp -f "$CEF_DIR/Release/libGLESv2.so" . 2>/dev/null || true
+    cp -f "$CEF_DIR/Release/libvk_swiftshader.so" . 2>/dev/null || true
+    cp -f "$CEF_DIR/Release/libvulkan.so.1" . 2>/dev/null || true
+    cp -f "$CEF_DIR/Release/v8_context_snapshot.bin" .
+    cp -f "$CEF_DIR/Resources/icudtl.dat" .
+    cp -f "$CEF_DIR/Resources/resources.pak" .
+    cp -f "$CEF_DIR/Resources/chrome_100_percent.pak" .
+    cp -f "$CEF_DIR/Resources/chrome_200_percent.pak" .
+    cp -rf "$CEF_DIR/Resources/locales" .
+    strip libcef.so libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1 2>/dev/null || true
     echo "$CEF_VERSION" > "$WICK_DIR/.cef-version"
+    echo "  CEF ${CEF_VERSION%%+*} runtime installed."
 else
     echo "CEF already installed."
 fi
