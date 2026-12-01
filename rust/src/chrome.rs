@@ -195,16 +195,22 @@ fn remove_stale_temp_profiles() {
 }
 
 /// Forget the browser's cookies and site data (`wick_session` clear): stop
-/// the running Chrome, if no render is using it, and delete its profile.
-pub fn clear() {
-    let Ok(mut slot) = BROWSER.try_lock() else { return };
+/// the running Chrome and delete its profile. An error while a render is
+/// using Chrome, which would keep the old session.
+pub fn clear() -> Result<()> {
+    let busy = || anyhow!("Chrome is rendering a page; its cookies weren't cleared, try again");
+    let mut slot = BROWSER.try_lock().map_err(|_| busy())?;
     if slot.as_ref().is_some_and(|b| Arc::strong_count(b) > 1) {
-        return;
+        return Err(busy());
     }
     *slot = None; // Dropping the browser stops Chrome.
     if let Ok(p) = claimed_profile() {
-        let _ = std::fs::remove_dir_all(p);
+        if p.exists() {
+            std::fs::remove_dir_all(&p)
+                .with_context(|| format!("deleting Chrome's profile {}", p.display()))?;
+        }
     }
+    Ok(())
 }
 
 async fn launch() -> Result<Browser> {
@@ -390,18 +396,23 @@ fn ua_override(user_agent: &str, product: &str, platform_version: &str) -> Value
 pub async fn render(url: &str, wait_for_selector: Option<&str>) -> Result<String> {
     let b = browser().await?;
     // A window of its own: a background tab's timers are throttled, which
-    // stalls challenge scripts when renders run side by side.
-    let target = b
-        .call(None, "Target.createTarget", json!({ "url": "about:blank", "newWindow": true }))
-        .await?;
-    let tab = Tab {
-        browser: b.clone(),
-        id: target
+    // stalls challenge scripts when renders run side by side. Opened in a
+    // task of its own, so a window Chrome creates after this render is
+    // cancelled still gets a `Tab` that closes it.
+    let opener = b.clone();
+    let tab = tokio::spawn(async move {
+        let target = opener
+            .call(None, "Target.createTarget", json!({ "url": "about:blank", "newWindow": true }))
+            .await?;
+        let id = target
             .get("targetId")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("Chrome opened no tab"))?
-            .to_string(),
-    };
+            .to_string();
+        Ok::<_, anyhow::Error>(Tab { browser: opener, id })
+    })
+    .await
+    .map_err(|e| anyhow!("opening a Chrome tab: {e}"))??;
     // The settle wait has its own deadline; this also bounds the commands
     // around it.
     let limit = Duration::from_secs(if wait_for_selector.is_some() { 60 } else { 45 }) + Duration::from_secs(20);
@@ -485,7 +496,7 @@ async fn settle(b: &Browser, s: Option<&str>, selector: Option<&str>) {
             const f = document.querySelector('iframe[src*="challenges.cloudflare.com"],iframe[src*="captcha-delivery.com"],iframe[src*="recaptcha"],iframe[src*="hcaptcha"]');
             const r = f ? f.getBoundingClientRect() : null;
             return JSON.stringify({{
-                href: location.href,
+                href: location.href + '#' + performance.timeOrigin,
                 ready: document.readyState,
                 len: bt.length,
                 cf,
@@ -523,6 +534,8 @@ async fn settle(b: &Browser, s: Option<&str>, selector: Option<&str>) {
             continue;
         };
         failed_probes = 0;
+        // The URL and the document's start time: a reload of the same URL
+        // is a new document.
         let now_href = state["href"].as_str().unwrap_or_default();
         if now_href != href {
             href = now_href.to_string();
