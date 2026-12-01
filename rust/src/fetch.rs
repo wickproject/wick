@@ -944,7 +944,7 @@ fn prompt_user_for_install() -> bool {
     use std::io::{BufRead, Write};
     eprintln!();
     eprintln!("⚠ This page only renders content via JavaScript.");
-    eprintln!("  Wick can install a Chromium renderer (CEF) to read it. One-time, ~200MB.");
+    eprintln!("  Wick can install a Chromium renderer (CEF) to read it. One-time, about 130 MB.");
     eprint!("  Install now? [Y/n] ");
     let _ = std::io::stderr().flush();
     let stdin = std::io::stdin();

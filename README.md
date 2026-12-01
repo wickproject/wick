@@ -45,7 +45,7 @@ npm install -g wick-mcp
 wick setup
 ```
 
-`wick setup` auto-detects your MCP clients (Claude Code, Cursor, etc.) and configures them.
+`wick setup` auto-detects your MCP clients (Claude Code, Cursor, etc.) and configures them, then offers to install the Chromium renderer below (or to update it when a newer one is out).
 
 **Chromium renderer (optional, recommended):**
 ```bash

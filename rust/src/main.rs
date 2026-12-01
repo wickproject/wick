@@ -165,7 +165,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum InstallWhat {
-    /// Install the CEF renderer (JS rendering + stealth patches, ~200MB)
+    /// Install the CEF renderer (JS rendering + stealth patches, about a 130 MB download)
     Cef,
 }
 
@@ -376,7 +376,7 @@ async fn main() -> Result<()> {
         }
         Command::Setup => {
             analytics::ping("install");
-            setup::setup()
+            setup::setup().await
         }
         Command::Install { what } => match what {
             InstallWhat::Cef => {

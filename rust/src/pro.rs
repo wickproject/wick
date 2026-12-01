@@ -1,6 +1,6 @@
 //! CEF renderer installer (formerly "Pro activate").
 //! Wick is now fully unified — CEF + stealth + auto-CAPTCHA are all free.
-//! This module just installs the CEF runtime on demand since it's ~200MB.
+//! This module just installs the CEF runtime on demand since it's about a 130 MB download.
 
 use anyhow::Result;
 
@@ -65,7 +65,7 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
 
     #[cfg(target_os = "macos")]
     {
-        say!("Installing CEF renderer (~200 MB download)...");
+        say!("Installing CEF renderer (about a 130 MB download)...");
         let script_url = format!(
             "https://raw.githubusercontent.com/wickproject/wick/{}/scripts/install-cef-mac.sh",
             ref_name
