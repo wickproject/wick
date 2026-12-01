@@ -184,6 +184,10 @@ pub async fn fetch(
 
     if cef_first {
         match cef_render_with_retry(url, effective_selector, use_residential).await {
+            // A PDF, which Chromium only shows in its viewer: download and
+            // convert it below, even with render=cef (the renderer can't read
+            // it), and leave the host's strategy alone.
+            Ok(html) if crate::document::is_pdf_viewer(&html) => {}
             Ok(html) => {
                 let extracted = extract::extract(&html, &parsed, format, main_content)?;
                 let content = append_media(&extracted.content, &html, &parsed);
@@ -241,6 +245,11 @@ pub async fn fetch(
     // its cookies are kept for that host, which the retry reaches again.
     let challenge_url = resp.final_url.unwrap_or_else(|| url.to_string());
 
+    // A PDF or Office document: convert it instead of extracting HTML.
+    if let Some(doc) = resp.document {
+        return document_result(doc, format, url, status, start, host, escalated_from).await;
+    }
+
     // CAPTCHA detection → auto-solve (BYO CapSolver key) or user-in-the-loop.
     if (status == 403 || status == 503) && is_challenge(&body) {
         // 1. Auto-solve: if CAPSOLVER_API_KEY is set and the CAPTCHA's
@@ -265,6 +274,9 @@ pub async fn fetch(
                                 return Err(e);
                             }
                         };
+                        if let Some(doc) = retry.document {
+                            return document_result(doc, format, url, retry.status, start, host, Some("cronet")).await;
+                        }
                         if retry.status < 400 {
                             let extracted = extract::extract(&retry.body, &parsed, format, main_content)?;
                             let timing_ms = start.elapsed().as_millis() as u64;
@@ -311,6 +323,9 @@ pub async fn fetch(
                         }
                     };
                     let timing_ms = start.elapsed().as_millis() as u64;
+                    if let Some(doc) = retry.document {
+                        return document_result(doc, format, url, retry.status, start, host, Some("cronet")).await;
+                    }
                     if retry.status < 400 {
                         let extracted = extract::extract(&retry.body, &parsed, format, main_content)?;
                         // Cache the underlying transport, not the CAPTCHA flow.
@@ -385,7 +400,11 @@ pub async fn fetch(
     // can't solve it, and a token Cronet sent was just dropped for it.
     let waf_405 = status == 405 && crate::waf_token::is_challenge(status, body.as_bytes());
     if (is_block_status(status) || waf_405) && escalated_from.is_none() {
-        if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential).await {
+        // Chromium's PDF viewer holds no text, so a blocked PDF stays blocked.
+        if let Some(html) = cef_render_or_install(url, effective_selector, render, use_residential)
+            .await
+            .filter(|h| !crate::document::is_pdf_viewer(h))
+        {
             let extracted = extract::extract(&html, &parsed, format, main_content)?;
             let content = append_media(&extracted.content, &html, &parsed);
             let timing_ms = start.elapsed().as_millis() as u64;
@@ -590,6 +609,32 @@ fn github_raw_other_branch(u: &url::Url) -> Option<String> {
     new_segs[2] = other;
     alt.set_path(&new_segs.join("/"));
     Some(alt.to_string())
+}
+
+/// A fetched PDF or Office document, converted to `format`.
+async fn document_result(
+    (kind, bytes): (crate::document::Kind, Vec<u8>),
+    format: Format,
+    url: &str,
+    status: u16,
+    start: Instant,
+    host: &str,
+    escalated_from: Option<&'static str>,
+) -> Result<FetchResult> {
+    let converted = crate::document::convert(kind, bytes, format).await;
+    let timing_ms = start.elapsed().as_millis() as u64;
+    analytics::report_fetch(FetchEvent {
+        host, strategy: "document", escalated_from,
+        ok: converted.is_ok(), status, timing_ms,
+    });
+    let converted = converted?;
+    Ok(FetchResult {
+        content: converted.content,
+        title: converted.title,
+        url: url.to_string(),
+        status_code: status,
+        timing_ms,
+    })
 }
 
 /// True for a Content-Type whose body is text to return verbatim rather
@@ -1433,7 +1478,10 @@ fn is_block_status(status: u16) -> bool {
 /// viewer's HTML.
 fn is_data_path(u: &url::Url) -> bool {
     let path = u.path().to_ascii_lowercase();
-    [".json", ".rss", ".xml", ".atom", ".txt", ".csv"]
+    [
+        ".json", ".rss", ".xml", ".atom", ".txt", ".csv",
+        ".pdf", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt",
+    ]
         .iter()
         .any(|ext| path.ends_with(ext))
 }

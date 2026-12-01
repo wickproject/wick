@@ -61,6 +61,8 @@ When the renderer gets through an AWS WAF challenge (IMDb, Amazon and others), W
 
 Fetch any URL and get clean, LLM-friendly markdown. Sites that block standard HTTP clients return full content because Wick uses Chrome's actual TLS fingerprint.
 
+PDFs and Word, Excel and PowerPoint files (`.docx`, `.xlsx`, `.pptx`, and the older `.doc`, `.xls`, `.ppt`) come back as markdown too: headings, lists and tables, a table per spreadsheet sheet, and a section per slide. `format: "text"` gives plain text. Wick converts documents of up to 100 MB; scanned PDFs (images of text) have no text to return.
+
 ```
 wick fetch https://www.nytimes.com
 ```
@@ -78,7 +80,7 @@ A 404 lists likely URLs on the same site.
 
 ### `wick_fetch_to_file`
 
-Save the raw response (PDFs, images, archives) to a local file. Creates missing parent directories, and overwrites an existing file. Not in the Docker image (see below).
+Save the raw response (images, archives, or a PDF to keep as a file) to a local file. Creates missing parent directories, and overwrites an existing file. Not in the Docker image (see below).
 
 ```
 wick fetch --format raw https://example.com/paper.pdf > paper.pdf
