@@ -10,7 +10,7 @@
 # --build-arg WICK_VERSION=latest for the newest release.
 FROM debian:bookworm-slim
 
-ARG WICK_VERSION=0.13.13
+ARG WICK_VERSION=0.13.14
 # Set by BuildKit to the platform being built (amd64 or arm64).
 ARG TARGETARCH
 RUN apt-get update \
