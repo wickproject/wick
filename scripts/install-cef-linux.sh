@@ -137,8 +137,18 @@ if [[ ! -f "$CEF_DIR/Release/libcef.so" ]]; then
 fi
 
 # The runtime beside the renderer, replaced when it is another CEF version
-# (an older install). The stamp is written only once it's in place.
+# (an older install). The stamp is written only once it's in place. The new
+# runtime needs a renderer built against it, so without a compiler nothing
+# is replaced and the installed renderer keeps working.
+RUNTIME_STALE=0
 if [[ ! -f "$WICK_DIR/libcef.so" || "$(cat "$WICK_DIR/.cef-version" 2>/dev/null)" != "$CEF_VERSION" ]]; then
+    RUNTIME_STALE=1
+fi
+if [[ "$RUNTIME_STALE" -eq 1 && -f "$WICK_DIR/libcef.so" ]] && ! command -v gcc &>/dev/null; then
+    red "Updating to CEF ${CEF_VERSION%%+*} needs gcc to rebuild the renderer: apt install build-essential. Nothing was changed."
+    exit 1
+fi
+if [[ "$RUNTIME_STALE" -eq 1 ]]; then
     echo "Setting up CEF runtime files..."
     cp -f "$CEF_DIR/Release/libcef.so" .
     cp -f "$CEF_DIR/Release/libEGL.so" . 2>/dev/null || true
