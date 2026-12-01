@@ -24,7 +24,7 @@ CEF_VERSION="158.0.6+g23f1736+chromium-158.0.8127.89"
 # Optional (legacy Pro builds); set here so every step can test it under
 # set -u, also when the wick binary is already installed.
 WICK_KEY="${WICK_KEY:-}"
-CEF_PLATFORM="linux64"
+# CEF_PLATFORM (linux64 or linuxarm64) is set from the architecture below.
 # Resolve script directory before any cd
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || SCRIPT_DIR=""
 
@@ -42,8 +42,8 @@ fi
 
 ARCH=$(uname -m)
 case "$ARCH" in
-    x86_64)  CRONET_ARCH="linux-amd64"; LIB_DIR="linux_amd64" ;;
-    aarch64) CRONET_ARCH="linux-arm64"; LIB_DIR="linux_arm64" ;;
+    x86_64)  CRONET_ARCH="linux-amd64"; LIB_DIR="linux_amd64"; CEF_PLATFORM="linux64" ;;
+    aarch64) CRONET_ARCH="linux-arm64"; LIB_DIR="linux_arm64"; CEF_PLATFORM="linuxarm64" ;;
     *) red "Unsupported architecture: $ARCH"; exit 1 ;;
 esac
 
