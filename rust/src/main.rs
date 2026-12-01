@@ -2,6 +2,7 @@ mod analytics;
 mod api;
 mod captcha;
 mod captcha_auto;
+mod chrome;
 mod cef;
 mod crawl;
 #[cfg(feature = "cronet")]
@@ -399,7 +400,7 @@ async fn main() -> Result<()> {
             }
         },
         Command::Version => {
-            let cef_status = if cef::is_available() { " + CEF" } else { "" };
+            let cef_status = cef::version_suffix();
             println!("wick {}{} (rust)", env!("CARGO_PKG_VERSION"), cef_status);
             if let Some(n) = update::notice() {
                 eprintln!("{n}");

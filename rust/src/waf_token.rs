@@ -68,11 +68,29 @@ pub(crate) fn take_from_render(html: &mut String, requested_host: &str) {
         return;
     }
     if let Some((host, token)) = parsed {
-        if store(&host, &token) {
-            let mut earned = EARNED.lock().unwrap_or_else(|p| p.into_inner());
-            earned.retain(|_, t| t.elapsed() < Duration::from_secs(60));
-            earned.insert(key(requested_host), Instant::now());
-        }
+        keep(&host, &token, requested_host);
+    }
+}
+
+/// Keep the `aws-waf-token` cookie a Chrome render (chrome.rs) ended with,
+/// for the host its page ended on. Read from the browser's cookie store, so
+/// unlike a CEF trailer the page can't forge it; the host must still be the
+/// requested one or its `www.` twin.
+pub(crate) fn keep_from_browser(final_host: &str, token: &str, requested_host: &str) {
+    if cfg!(feature = "cronet")
+        && valid_token(token)
+        && valid_host(final_host)
+        && trusted_host(final_host, requested_host)
+    {
+        keep(final_host, token, requested_host);
+    }
+}
+
+fn keep(host: &str, token: &str, requested_host: &str) {
+    if store(host, token) {
+        let mut earned = EARNED.lock().unwrap_or_else(|p| p.into_inner());
+        earned.retain(|_, t| t.elapsed() < Duration::from_secs(60));
+        earned.insert(key(requested_host), Instant::now());
     }
 }
 

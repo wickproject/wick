@@ -56,6 +56,9 @@ pub async fn render_with_residential(url: &str, use_residential: bool) -> Result
 }
 
 pub async fn render_with(url: &str, opts: RenderOptions) -> Result<String> {
+    if backend(&opts) == Some(Backend::Chrome) {
+        return crate::chrome::render(url, opts.wait_for_selector.as_deref()).await;
+    }
     let url = url.to_string();
     tokio::task::spawn_blocking(move || render_blocking(&url, &opts))
         .await
@@ -104,6 +107,12 @@ fn render_blocking(url: &str, opts: &RenderOptions) -> Result<String> {
     Ok(html)
 }
 
+/// Whether a CEF render asking for the residential tunnel would get it: a
+/// WireGuard interface is up and bindwg is installed.
+fn residential_tunnel_up() -> bool {
+    wireguard_active() && std::path::Path::new(BINDWG_PATH).exists()
+}
+
 fn ensure_daemon(use_residential: bool) -> Result<()> {
     // EFFECTIVE residential mode: the tunnel only actually applies when a
     // WireGuard interface is up AND bindwg is present. Track and compare the
@@ -111,8 +120,7 @@ fn ensure_daemon(use_residential: bool) -> Result<()> {
     // non-residential daemon when residential was requested but the tunnel was
     // down at spawn and later comes up, nor (b) respawn needlessly when the
     // effective mode already matches a non-residential request.
-    let want_residential =
-        use_residential && wireguard_active() && std::path::Path::new(BINDWG_PATH).exists();
+    let want_residential = use_residential && residential_tunnel_up();
 
     let mut daemon = DAEMON.lock().map_err(|e| anyhow::anyhow!("lock: {}", e))?;
 
@@ -228,10 +236,55 @@ fn kill_daemon() {
     }
 }
 
-/// True when a renderer is installed and, on Linux, the system libraries
-/// libcef.so needs are present (otherwise it can't start).
+/// True when Wick can render a page: the CEF renderer (see
+/// [`cef_available`]) or the user's Google Chrome (see [`backend`]).
 pub fn is_available() -> bool {
+    backend(&RenderOptions::default()).is_some()
+}
+
+/// True when the CEF renderer is installed and, on Linux, the system
+/// libraries libcef.so needs are present (otherwise it can't start).
+pub fn cef_available() -> bool {
     find_renderer().is_ok() && libs_ok()
+}
+
+/// " + CEF" or " + Chrome" for version lines: the renderer in use, if any.
+pub fn version_suffix() -> &'static str {
+    match backend(&RenderOptions::default()) {
+        Some(Backend::Cef) => " + CEF",
+        Some(Backend::Chrome) => " + Chrome",
+        None => "",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    Cef,
+    Chrome,
+}
+
+/// Which browser renders: `WICK_RENDERER` (`cef` or `chrome`) when that one
+/// is available; otherwise the CEF renderer when it's installed, else the
+/// user's own Google Chrome. The residential tunnel only works with CEF, so
+/// a render that asks for it uses CEF when the tunnel is actually up.
+pub fn backend(opts: &RenderOptions) -> Option<Backend> {
+    let cef = cef_available();
+    let chrome = || crate::chrome::is_available();
+    match std::env::var("WICK_RENDERER").ok().map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("chrome") if chrome() => return Some(Backend::Chrome),
+        Some("cef") if cef => return Some(Backend::Cef),
+        _ => {}
+    }
+    if opts.use_residential && cef && residential_tunnel_up() {
+        return Some(Backend::Cef);
+    }
+    if cef {
+        Some(Backend::Cef)
+    } else if chrome() {
+        Some(Backend::Chrome)
+    } else {
+        None
+    }
 }
 
 /// True when renderer files exist, whether or not they can start.

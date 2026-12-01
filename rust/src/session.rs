@@ -9,12 +9,13 @@ pub fn storage_path() -> Result<PathBuf> {
 pub fn clear() -> Result<()> {
     crate::waf_token::clear();
     crate::captcha::clear_cookies();
+    let chrome = crate::chrome::clear();
     let path = storage_path()?;
     if path.exists() {
         std::fs::remove_dir_all(&path)?;
     }
     std::fs::create_dir_all(&path)?;
-    Ok(())
+    chrome
 }
 
 fn dirs_next() -> Option<PathBuf> {

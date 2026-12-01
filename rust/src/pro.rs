@@ -47,7 +47,7 @@ pub async fn activate(_legacy_key: Option<String>) -> Result<()> {
     }
 
     #[allow(unreachable_code)]
-    if crate::cef::is_available() {
+    if crate::cef::cef_available() {
         if !crate::cef::renderer_outdated() {
             say!("CEF renderer already installed.");
             return Ok(());
