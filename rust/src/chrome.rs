@@ -333,8 +333,8 @@ async fn render_in(b: &Browser, target_id: &str, url: &str, selector: Option<&st
 }
 
 /// Wait for the page to settle, as the CEF renderer's poller does: past
-/// any Cloudflare interstitial, with over 500 characters of text unchanged
-/// for a second (and the selector present, if there is one), or until a cap
+/// any Cloudflare interstitial, with the selector present if there is one,
+/// else over 500 characters of text unchanged for a second, or until a cap
 /// of 8 seconds (30 on Cloudflare, 20 with a selector) after the page last
 /// finished loading. A challenge that reloads the page (AWS WAF, DataDome)
 /// starts the wait again. A CAPTCHA widget still there after 2 seconds is
@@ -405,8 +405,13 @@ async fn settle(b: &Browser, s: Option<&str>, selector: Option<&str>) {
             stable = Duration::ZERO;
         }
         last_len = Some(len);
-        let found = state["found"].as_bool().unwrap_or(true);
-        if !cf && len > 500 && stable >= Duration::from_secs(1) && found {
+        // A selector the caller named is the signal that the content is
+        // there; without one, the text has to stop changing.
+        if selector.is_some() {
+            if !cf && state["found"].as_bool() == Some(true) {
+                return;
+            }
+        } else if !cf && len > 500 && stable >= Duration::from_secs(1) {
             return;
         }
         let cap = if cf {
