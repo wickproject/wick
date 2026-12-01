@@ -232,7 +232,7 @@ fn kill_daemon() {
 }
 
 /// True when Wick can render a page: the CEF renderer (see
-/// [`cef_available`]), or Google Chrome when opted in (see [`backend`]).
+/// [`cef_available`]) or the user's Google Chrome (see [`backend`]).
 pub fn is_available() -> bool {
     backend(&RenderOptions::default()).is_some()
 }
@@ -258,24 +258,28 @@ pub enum Backend {
     Chrome,
 }
 
-/// Which browser renders: the CEF renderer, or the user's own Chrome when
-/// `WICK_RENDERER=chrome` opts in (and Chrome is installed). Chrome isn't
-/// used otherwise: in testing, bot defenses flagged its fingerprint from an
-/// IP after a few dozen renders, where CEF kept passing, and a flag could
-/// also reach the user's everyday Chrome, which shares that fingerprint.
-/// The residential tunnel only works with CEF, so a render that asks for it
-/// uses CEF when it can.
+/// Which browser renders: `WICK_RENDERER` (`cef` or `chrome`) when that one
+/// is available; otherwise the CEF renderer when it's installed, else the
+/// user's own Google Chrome. The residential tunnel only works with CEF, so
+/// a render that asks for it uses CEF when it can.
 pub fn backend(opts: &RenderOptions) -> Option<Backend> {
     let cef = cef_available();
     if opts.use_residential && cef {
         return Some(Backend::Cef);
     }
-    let chrome_opt_in = std::env::var("WICK_RENDERER")
-        .is_ok_and(|v| v.trim().eq_ignore_ascii_case("chrome"));
-    if chrome_opt_in && crate::chrome::is_available() {
-        return Some(Backend::Chrome);
+    let chrome = || crate::chrome::is_available();
+    match std::env::var("WICK_RENDERER").ok().map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("chrome") if chrome() => return Some(Backend::Chrome),
+        Some("cef") if cef => return Some(Backend::Cef),
+        _ => {}
     }
-    cef.then_some(Backend::Cef)
+    if cef {
+        Some(Backend::Cef)
+    } else if chrome() {
+        Some(Backend::Chrome)
+    } else {
+        None
+    }
 }
 
 /// True when renderer files exist, whether or not they can start.
