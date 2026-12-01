@@ -295,3 +295,98 @@ static const char* STEALTH_JS =
     // ── Cleanup ──────────────────────────────────────────────
     "delete window.__markNative;"
 ;
+
+// ── User agent and client hints ──────────────────────────────
+// CEF reports itself as Chromium: its client hints list only the
+// "Chromium" brand, while its user agent says Chrome. A real Chrome also
+// lists "Google Chrome", with Chromium's GREASE brand. This sets the
+// metadata of a regular Chrome of the runtime's version on the browser,
+// over the DevTools protocol, so the user agent, the sec-ch-ua* headers and
+// navigator.userAgentData agree with each other and with real Chrome. The
+// brand rules mirror engine.rs (brand_entries), from Chromium's
+// user_agent_utils.cc.
+
+#include <stdint.h>
+#include <stdio.h>
+#include "include/capi/cef_browser_capi.h"
+#include "include/cef_version_info.h"
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
+
+// The three brands in Chrome's order, as JSON objects with `ver_fmt`
+// filling each version ("%d" for the major, or the full version).
+static void wick_brand_json(char* out, size_t cap, int major, const char* full) {
+    static const char* chars[11] = {" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"};
+    static const char* greases[3] = {"8", "99", "24"};
+    static const int orders[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+    char slots[3][96];
+    const int* order = orders[major % 6];
+    const char* gver = greases[major % 3];
+    char gfull[16];
+    snprintf(gfull, sizeof(gfull), "%s.0.0.0", gver);
+    char majs[16];
+    snprintf(majs, sizeof(majs), "%d", major);
+    snprintf(slots[order[0]], sizeof(slots[0]), "{\"brand\":\"Not%sA%sBrand\",\"version\":\"%s\"}",
+             chars[major % 11], chars[(major + 1) % 11], full ? gfull : gver);
+    snprintf(slots[order[1]], sizeof(slots[0]), "{\"brand\":\"Chromium\",\"version\":\"%s\"}",
+             full ? full : majs);
+    snprintf(slots[order[2]], sizeof(slots[0]), "{\"brand\":\"Google Chrome\",\"version\":\"%s\"}",
+             full ? full : majs);
+    snprintf(out, cap, "[%s,%s,%s]", slots[0], slots[1], slots[2]);
+}
+
+// The OS version Chrome reports: macOS's product version as x.y.z, and
+// empty on Linux, as Chrome sends there.
+static void wick_platform_version(char* out, size_t cap) {
+    out[0] = 0;
+#ifdef __APPLE__
+    char v[32] = {0};
+    size_t len = sizeof(v) - 1;
+    if (sysctlbyname("kern.osproductversion", v, &len, NULL, 0) != 0) return;
+    int a = 0, b = 0, c = 0;
+    sscanf(v, "%d.%d.%d", &a, &b, &c);
+    snprintf(out, cap, "%d.%d.%d", a, b, c);
+#endif
+}
+
+static void wick_apply_ua_override(cef_browser_t* browser) {
+    if (!browser) return;
+    cef_browser_host_t* host = browser->get_host(browser);
+    if (!host) return;
+    int major = cef_version_info(4);
+    char full[48];
+    snprintf(full, sizeof(full), "%d.%d.%d.%d", major, cef_version_info(5),
+             cef_version_info(6), cef_version_info(7));
+    char brands[400], full_list[400], pv[32];
+    wick_brand_json(brands, sizeof(brands), major, NULL);
+    wick_brand_json(full_list, sizeof(full_list), major, full);
+    wick_platform_version(pv, sizeof(pv));
+#ifdef __APPLE__
+    const char* ua_os = "Macintosh; Intel Mac OS X 10_15_7";
+    const char* nav_platform = "MacIntel";
+    const char* platform = "macOS";
+#else
+    const char* ua_os = "X11; Linux x86_64";
+    const char* nav_platform = "Linux x86_64";
+    const char* platform = "Linux";
+#endif
+#if defined(__aarch64__) || defined(__arm64__)
+    const char* arch = "arm";
+#else
+    const char* arch = "x86";
+#endif
+    static int msg_id = 900000;
+    char msg[2048];
+    int n = snprintf(msg, sizeof(msg),
+        "{\"id\":%d,\"method\":\"Emulation.setUserAgentOverride\",\"params\":{"
+        "\"userAgent\":\"Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36\","
+        "\"acceptLanguage\":\"en-US,en\",\"platform\":\"%s\","
+        "\"userAgentMetadata\":{\"brands\":%s,\"fullVersionList\":%s,\"platform\":\"%s\","
+        "\"platformVersion\":\"%s\",\"architecture\":\"%s\",\"bitness\":\"64\",\"model\":\"\","
+        "\"mobile\":false,\"wow64\":false}}}",
+        msg_id++, ua_os, major, nav_platform, brands, full_list, platform, pv, arch);
+    if (n > 0 && (size_t)n < sizeof(msg)) {
+        host->send_dev_tools_message(host, msg, (size_t)n);
+    }
+}
