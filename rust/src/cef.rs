@@ -107,6 +107,12 @@ fn render_blocking(url: &str, opts: &RenderOptions) -> Result<String> {
     Ok(html)
 }
 
+/// Whether a CEF render asking for the residential tunnel would get it: a
+/// WireGuard interface is up and bindwg is installed.
+fn residential_tunnel_up() -> bool {
+    wireguard_active() && std::path::Path::new(BINDWG_PATH).exists()
+}
+
 fn ensure_daemon(use_residential: bool) -> Result<()> {
     // EFFECTIVE residential mode: the tunnel only actually applies when a
     // WireGuard interface is up AND bindwg is present. Track and compare the
@@ -114,8 +120,7 @@ fn ensure_daemon(use_residential: bool) -> Result<()> {
     // non-residential daemon when residential was requested but the tunnel was
     // down at spawn and later comes up, nor (b) respawn needlessly when the
     // effective mode already matches a non-residential request.
-    let want_residential =
-        use_residential && wireguard_active() && std::path::Path::new(BINDWG_PATH).exists();
+    let want_residential = use_residential && residential_tunnel_up();
 
     let mut daemon = DAEMON.lock().map_err(|e| anyhow::anyhow!("lock: {}", e))?;
 
@@ -261,17 +266,17 @@ pub enum Backend {
 /// Which browser renders: `WICK_RENDERER` (`cef` or `chrome`) when that one
 /// is available; otherwise the CEF renderer when it's installed, else the
 /// user's own Google Chrome. The residential tunnel only works with CEF, so
-/// a render that asks for it uses CEF when it can.
+/// a render that asks for it uses CEF when the tunnel is actually up.
 pub fn backend(opts: &RenderOptions) -> Option<Backend> {
     let cef = cef_available();
-    if opts.use_residential && cef {
-        return Some(Backend::Cef);
-    }
     let chrome = || crate::chrome::is_available();
     match std::env::var("WICK_RENDERER").ok().map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("chrome") if chrome() => return Some(Backend::Chrome),
         Some("cef") if cef => return Some(Backend::Cef),
         _ => {}
+    }
+    if opts.use_residential && cef && residential_tunnel_up() {
+        return Some(Backend::Cef);
     }
     if cef {
         Some(Backend::Cef)
