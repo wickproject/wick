@@ -341,23 +341,26 @@ fn proxy_arg(proxy: Option<&str>) -> Option<String> {
 /// What a regular Chrome of this version reports: headless Chrome says
 /// `HeadlessChrome` in its user agent and client-hint brands, which sites
 /// check. The user agent keeps Chrome's reduced form (`Chrome/158.0.0.0`).
-/// The OS version Chrome reports in its client hints: macOS's product
-/// version (`26.1.0`), and empty on Linux, as Chrome sends there.
+/// The OS version Chrome reports in its client hints, as x.y.z: macOS's
+/// product version (`26.1.0`), or on Linux the kernel's (what Chromium's
+/// SysInfo returns there).
 fn os_version() -> String {
-    if !cfg!(target_os = "macos") {
-        return String::new();
-    }
-    let v = Command::new("sw_vers")
-        .arg("-productVersion")
+    let (cmd, arg) = if cfg!(target_os = "macos") { ("sw_vers", "-productVersion") } else { ("uname", "-r") };
+    let v = Command::new(cmd)
+        .arg(arg)
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .unwrap_or_default();
+    // A kernel release such as 6.8.0-45-generic: the numbers before the first
+    // non-digit, non-dot character.
+    let v: String = v.trim().chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
     let mut parts: Vec<&str> = v.trim().split('.').filter(|p| !p.is_empty()).collect();
     if parts.is_empty() {
         return String::new();
     }
     parts.resize(3, "0");
+    parts.truncate(3);
     parts.join(".")
 }
 
@@ -395,6 +398,8 @@ fn ua_override(user_agent: &str, product: &str, platform_version: &str) -> Value
         "userAgentMetadata": {
             "brands": major_brands,
             "fullVersionList": brands(&full),
+            "fullVersion": full,
+            "formFactors": ["Desktop"],
             "platform": platform,
             "platformVersion": platform_version,
             "architecture": arch,

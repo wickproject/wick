@@ -25,8 +25,11 @@
 //   v6-cef158    : built against CEF 158 (Chromium 158), up from 144. The
 //                  protocol is unchanged; the marker moves so installed
 //                  CEF 144 renderers are rebuilt.
+//   v7-chrome-hints : the user agent and client hints of a regular Chrome
+//                  (the "Google Chrome" brand, full version list), set over
+//                  the DevTools protocol (stealth.h).
 __attribute__((used)) static const char WICK_RENDERER_PROTOCOL[] =
-    "WICK_RENDERER_PROTOCOL=v6-cef158";
+    "WICK_RENDERER_PROTOCOL=v7-chrome-hints";
 // The rendered DOM, plus AWS WAF's challenge token when the page holds one,
 // as a trailing comment that wick strips (see rust/src/waf_token.rs). Wick
 // sends the token on later network-stack requests to the same site, so only
@@ -460,6 +463,9 @@ static cef_render_handler_t g_render_handler;
 static void CEF_CALLBACK on_after_created(cef_life_span_handler_t* self,
     cef_browser_t* browser) {
     (void)self; g_browser = browser;
+    // Before the first navigation; each load sets it again (see
+    // render_url_smart), since DevTools messages are asynchronous.
+    wick_setup_ua_override(browser);
 }
 static int CEF_CALLBACK do_close(cef_life_span_handler_t* self,
     cef_browser_t* browser) {
@@ -504,6 +510,7 @@ static void render_url_smart(const char* url) {
     cef_frame_t* frame = g_browser->get_main_frame(g_browser);
     if (!frame) return;
 
+    wick_apply_ua_override(g_browser);
     cef_string_t cef_url = {};
     cef_string_utf8_to_utf16(url, strlen(url), &cef_url);
     frame->load_url(frame, &cef_url);
