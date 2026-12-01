@@ -14,7 +14,7 @@ rust/cef/wick-renderer.app/
 rust/cef/wick-helper
 rust/cef/wick-helper-mac
 rust/cef/wick-renderer-mac
-rust/cef/cef_binary_*/
+rust/cef/cef_binary_*
 rust/Frameworks/
 rust/captcha/
 

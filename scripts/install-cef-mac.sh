@@ -16,7 +16,7 @@
 set -euo pipefail
 
 WICK_DIR="$HOME/.wick/cef"
-CEF_VERSION="144.0.18+gc5b2ec2+chromium-144.0.7559.246"
+CEF_VERSION="158.0.6+g23f1736+chromium-158.0.8127.89"
 CEF_PLATFORM="macosarm64"
 
 red()   { echo -e "\033[0;31m$*\033[0m"; }
@@ -31,6 +31,14 @@ fi
 ARCH=$(uname -m)
 if [[ "$ARCH" != "arm64" ]]; then
     red "Only Apple Silicon (arm64) is currently supported."
+    exit 1
+fi
+
+# CEF 158 needs macOS 13 or later. Checked before anything is replaced, so
+# an older Mac keeps the renderer it has.
+MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
+if [[ "$MACOS_MAJOR" -lt 13 ]]; then
+    red "The CEF renderer needs macOS 13 or later (this Mac runs $(sw_vers -productVersion))."
     exit 1
 fi
 
@@ -81,7 +89,7 @@ RAW_BASE="https://raw.githubusercontent.com/wickproject/wick/${WICK_VERSION}/rus
 # below; install-cef-mac.sh greps the installed binary for it and treats
 # a missing marker as "stale, must rebuild" — keeps wick + renderer in
 # sync without forcing all users to manually `rm -rf ~/.wick/cef`.
-RENDERER_PROTOCOL="v5-source-fallback"
+RENDERER_PROTOCOL="v6-cef158"
 RENDERER_BIN="$APP_DIR/Contents/MacOS/wick-renderer"
 NEEDS_BUILD=0
 if [[ ! -f "$RENDERER_BIN" ]]; then
@@ -139,7 +147,9 @@ if [[ "$NEEDS_BUILD" -eq 1 && ! -d "$WICK_DIR/$CEF_DIR" ]]; then
         echo "Downloading CEF runtime (pre-stripped)..."
         tar xjf cef-runtime.tar.bz2
         rm -f cef-runtime.tar.bz2
-    else
+    fi
+    # The runtime's URL names no CEF version: use it only if it is this one.
+    if [[ ! -d "$WICK_DIR/$CEF_DIR" ]]; then
         rm -f cef-runtime.tar.bz2 2>/dev/null
         echo "Downloading CEF from upstream (~120MB)..."
         curl -fL --progress-bar -o cef.tar.bz2 \
@@ -186,7 +196,7 @@ if [[ "$NEEDS_BUILD" -eq 1 ]]; then
 
     # Build renderer
     clang -o /tmp/wick-renderer-build "$RENDERER_SRC/renderer.m" \
-        -DCEF_API_VERSION=14400 \
+        -DCEF_API_VERSION=15800 \
         -I"$WICK_DIR/$CEF_DIR" \
         -F"$WICK_DIR/$CEF_DIR/Release" \
         -framework "Chromium Embedded Framework" \
@@ -212,7 +222,7 @@ if [[ "$NEEDS_BUILD" -eq 1 ]]; then
     <key>LSUIElement</key>
     <true/>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>13.0</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>LSEnvironment</key>
@@ -229,7 +239,7 @@ PLIST
     # Build and set up helpers (pass CEF dir via symlink in source dir)
     echo "Building helper bundles..."
     ln -sf "$WICK_DIR/$CEF_DIR" "$RENDERER_SRC/$CEF_DIR" 2>/dev/null || true
-    bash "$RENDERER_SRC/setup-helpers.sh" "$APP_DIR/Contents/Frameworks"
+    WICK_CEF_DIR="$WICK_DIR/$CEF_DIR" bash "$RENDERER_SRC/setup-helpers.sh" "$APP_DIR/Contents/Frameworks"
     rm -f "$RENDERER_SRC/$CEF_DIR" 2>/dev/null || true
 
     # Copy CEF framework into bundle (required for code signing)
@@ -240,6 +250,12 @@ PLIST
     fi
 
     echo "  Built wick-renderer.app"
+    # SDKs of earlier CEF versions are no longer needed.
+    for old_sdk in "$WICK_DIR"/cef_binary_*_minimal; do
+        if [[ -d "$old_sdk" && "$old_sdk" != "$WICK_DIR/$CEF_DIR" ]]; then
+            rm -rf "$old_sdk"
+        fi
+    done
 elif [[ "$PREBUILT_INSTALLED" -ne 1 ]]; then
     echo "wick-renderer.app already installed."
 fi

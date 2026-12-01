@@ -20,8 +20,11 @@
 set -euo pipefail
 
 WICK_DIR="/opt/wick"
-CEF_VERSION="144.0.18+gc5b2ec2+chromium-144.0.7559.246"
-CEF_PLATFORM="linux64"
+CEF_VERSION="158.0.6+g23f1736+chromium-158.0.8127.89"
+# Optional (legacy Pro builds); set here so every step can test it under
+# set -u, also when the wick binary is already installed.
+WICK_KEY="${WICK_KEY:-}"
+# CEF_PLATFORM (linux64 or linuxarm64) is set from the architecture below.
 # Resolve script directory before any cd
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || SCRIPT_DIR=""
 
@@ -39,8 +42,8 @@ fi
 
 ARCH=$(uname -m)
 case "$ARCH" in
-    x86_64)  CRONET_ARCH="linux-amd64"; LIB_DIR="linux_amd64" ;;
-    aarch64) CRONET_ARCH="linux-arm64"; LIB_DIR="linux_arm64" ;;
+    x86_64)  CRONET_ARCH="linux-amd64"; LIB_DIR="linux_amd64"; CEF_PLATFORM="linux64" ;;
+    aarch64) CRONET_ARCH="linux-arm64"; LIB_DIR="linux_arm64"; CEF_PLATFORM="linuxarm64" ;;
     *) red "Unsupported architecture: $ARCH"; exit 1 ;;
 esac
 
@@ -62,7 +65,6 @@ echo ""
 if [[ ! -f "$WICK_DIR/wick" ]]; then
     echo "Downloading wick binary..."
     # Download from getwick.dev with API key (Pro customers)
-    WICK_KEY="${WICK_KEY:-}"
     if [[ -n "$WICK_KEY" ]] && curl -fL -o wick-pro.tar.gz \
         "https://releases.getwick.dev/releases/${WICK_KEY}/wick-pro-linux-${ARCH}.tar.gz" < /dev/null 2>/dev/null \
         && tar tzf wick-pro.tar.gz &>/dev/null; then
@@ -123,40 +125,45 @@ fi
 
 CEF_DIR="cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal"
 
-if [[ ! -f "$WICK_DIR/libcef.so" ]]; then
-    # Primary: download pre-stripped CEF from our R2 (~115MB bz2, already stripped)
-    if [[ -n "$WICK_KEY" ]] && curl -fL -o cef-runtime.tar.bz2 \
-        "https://releases.getwick.dev/releases/${WICK_KEY}/cef-runtime-linux-${ARCH}.tar.bz2" 2>/dev/null \
-        && tar tjf cef-runtime.tar.bz2 &>/dev/null; then
-        echo "Downloading CEF runtime (~115MB, pre-stripped)..."
-        tar xjf cef-runtime.tar.bz2
-        rm -f cef-runtime.tar.bz2
-        echo "  CEF runtime installed."
-    else
-        rm -f cef-runtime.tar.bz2 2>/dev/null
-        # Fallback: download from Spotify CDN (unstripped, ~110MB bz2 → 1.5GB)
-        echo "Downloading CEF from upstream (~110MB)..."
-        curl -fL --progress-bar -o cef.tar.bz2 \
-            "https://cef-builds.spotifycdn.com/cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal.tar.bz2"
-        tar xjf cef.tar.bz2
-        rm -f cef.tar.bz2
+# The SDK for this CEF version: its headers build the renderer, and its
+# Release/ and Resources/ files are the runtime. (Always from upstream: the
+# keyed R2 runtime's URL names no CEF version, and it has no headers.)
+if [[ ! -f "$CEF_DIR/Release/libcef.so" ]]; then
+    echo "Downloading CEF ${CEF_VERSION%%+*} from upstream (~340MB)..."
+    curl -fL --progress-bar -o cef.tar.bz2 \
+        "https://cef-builds.spotifycdn.com/cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal.tar.bz2"
+    tar xjf cef.tar.bz2
+    rm -f cef.tar.bz2
+fi
 
-        # Copy and strip CEF runtime files
-        echo "Setting up CEF runtime files..."
-        cp -f "$CEF_DIR/Release/libcef.so" .
-        cp -f "$CEF_DIR/Release/libEGL.so" . 2>/dev/null || true
-        cp -f "$CEF_DIR/Release/libGLESv2.so" . 2>/dev/null || true
-        cp -f "$CEF_DIR/Release/libvk_swiftshader.so" . 2>/dev/null || true
-        cp -f "$CEF_DIR/Release/libvulkan.so.1" . 2>/dev/null || true
-        cp -f "$CEF_DIR/Release/v8_context_snapshot.bin" .
-        cp -f "$CEF_DIR/Resources/icudtl.dat" .
-        cp -f "$CEF_DIR/Resources/resources.pak" .
-        cp -f "$CEF_DIR/Resources/chrome_100_percent.pak" .
-        cp -f "$CEF_DIR/Resources/chrome_200_percent.pak" .
-        cp -rf "$CEF_DIR/Resources/locales" .
-        strip libcef.so libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1 2>/dev/null || true
-        echo "  CEF stripped and installed."
-    fi
+# The runtime beside the renderer, replaced when it is another CEF version
+# (an older install). The stamp is written only once it's in place. The new
+# runtime needs a renderer built against it, so without a compiler nothing
+# is replaced and the installed renderer keeps working.
+RUNTIME_STALE=0
+if [[ ! -f "$WICK_DIR/libcef.so" || "$(cat "$WICK_DIR/.cef-version" 2>/dev/null)" != "$CEF_VERSION" ]]; then
+    RUNTIME_STALE=1
+fi
+if [[ "$RUNTIME_STALE" -eq 1 && -f "$WICK_DIR/libcef.so" ]] && ! command -v gcc &>/dev/null; then
+    red "Updating to CEF ${CEF_VERSION%%+*} needs gcc to rebuild the renderer: apt install build-essential. Nothing was changed."
+    exit 1
+fi
+if [[ "$RUNTIME_STALE" -eq 1 ]]; then
+    echo "Setting up CEF runtime files..."
+    cp -f "$CEF_DIR/Release/libcef.so" .
+    cp -f "$CEF_DIR/Release/libEGL.so" . 2>/dev/null || true
+    cp -f "$CEF_DIR/Release/libGLESv2.so" . 2>/dev/null || true
+    cp -f "$CEF_DIR/Release/libvk_swiftshader.so" . 2>/dev/null || true
+    cp -f "$CEF_DIR/Release/libvulkan.so.1" . 2>/dev/null || true
+    cp -f "$CEF_DIR/Release/v8_context_snapshot.bin" .
+    cp -f "$CEF_DIR/Resources/icudtl.dat" .
+    cp -f "$CEF_DIR/Resources/resources.pak" .
+    cp -f "$CEF_DIR/Resources/chrome_100_percent.pak" .
+    cp -f "$CEF_DIR/Resources/chrome_200_percent.pak" .
+    cp -rf "$CEF_DIR/Resources/locales" .
+    strip libcef.so libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1 2>/dev/null || true
+    echo "$CEF_VERSION" > "$WICK_DIR/.cef-version"
+    echo "  CEF ${CEF_VERSION%%+*} runtime installed."
 else
     echo "CEF already installed."
 fi
@@ -166,7 +173,7 @@ fi
 # Force-rebuild when the installed renderer is from a version before the
 # current stdin protocol. Mirror of the macOS installer logic — keeps
 # wick + renderer in sync without manual cleanup.
-RENDERER_PROTOCOL="v5-source-fallback"
+RENDERER_PROTOCOL="v6-cef158"
 RENDERER_NEEDS_BUILD=0
 if [[ ! -f "$WICK_DIR/wick-renderer" ]]; then
     RENDERER_NEEDS_BUILD=1
@@ -227,7 +234,7 @@ if [[ "$RENDERER_NEEDS_BUILD" -eq 1 ]]; then
 
         if [[ -n "$RENDERER_SRC" ]]; then
             gcc -o wick-renderer "$RENDERER_SRC/renderer_linux.c" \
-                -DCEF_API_VERSION=14400 \
+                -DCEF_API_VERSION=15800 \
                 -I"$CEF_DIR" \
                 -I"$RENDERER_SRC" \
                 -L. -lcef \
@@ -235,7 +242,7 @@ if [[ "$RENDERER_NEEDS_BUILD" -eq 1 ]]; then
                 -pthread
 
             gcc -o wick-helper "$RENDERER_SRC/helper_linux.c" \
-                -DCEF_API_VERSION=14400 \
+                -DCEF_API_VERSION=15800 \
                 -I"$CEF_DIR" \
                 -I"$RENDERER_SRC" \
                 -L. -lcef \

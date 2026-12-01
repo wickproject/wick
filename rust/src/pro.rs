@@ -437,7 +437,7 @@ pub async fn status() -> Result<()> {
             }
             Some((path, false)) => println!(
                 "CEF renderer: installed at {}, built from older sources: rebuild it from \
-                 rust/cef to reuse AWS WAF tokens",
+                 rust/cef for the current renderer",
                 path.display()
             ),
             None => println!("CEF renderer: installed"),
