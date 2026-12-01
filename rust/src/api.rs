@@ -310,8 +310,8 @@ async fn handle_fetch_to_file(
 }
 
 async fn handle_health() -> impl IntoResponse {
-    let cef = crate::cef::is_available();
-    let suffix = if cef { " + CEF" } else { "" };
+    let cef = crate::cef::cef_available();
+    let suffix = crate::cef::version_suffix();
     Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -346,7 +346,7 @@ pub async fn serve(port: u16, proxy: Option<&str>) -> anyhow::Result<()> {
     let addr = format!("127.0.0.1:{}", port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
 
-    let suffix = if crate::cef::is_available() { " + CEF" } else { "" };
+    let suffix = crate::cef::version_suffix();
     eprintln!("Wick {}{} API server running at http://{}", env!("CARGO_PKG_VERSION"), suffix, addr);
     eprintln!("");
     eprintln!("  GET /v1/fetch?url=...          Fetch a page as markdown");

@@ -1,6 +1,6 @@
 [package]
 name = "wick"
-version = "0.13.14"
+version = "0.13.15"
 edition = "2021"
 description = "Browser-grade web access for AI agents"
 license = "MIT"
@@ -33,6 +33,7 @@ dom_smoothie = "0.20"
 pdf_oxide = { version = "0.3.78", default-features = false, features = ["legacy-crypto"] }
 office_oxide = "0.1.17"
 zip = { version = "9.4.1", default-features = false }
+libc = "0.2"
 
 [build-dependencies]
 cc = "1.0"

@@ -53,6 +53,8 @@ wick install cef
 ```
 Pages that are blocked or render only with JavaScript need it. It's available for macOS arm64 and Linux x64, and needs no root. On Linux it lists any system libraries it's missing, with the command that installs them. Without it, Wick uses Chrome's network stack alone, and a page that needs the renderer comes back with a hint to install it.
 
+**Rendering with your own Chrome (experimental, opt-in):** `WICK_RENDERER=chrome` renders with your installed Google Chrome (or Chromium) instead, with nothing to download. Wick runs it headless with its own profile, `~/.wick/chrome-profile`, never yours, so it doesn't see your sign-ins, and talks to it over a private pipe, not a debugging port other programs could reach. `WICK_CHROME_PATH` points Wick at a Chrome it doesn't find on its own. It's off by default because it gets through fewer bot defenses than the renderer: in our tests, DataDome, PerimeterX, AWS WAF and Cloudflare began challenging it from our IP after a few dozen renders while the renderer kept passing, and since your own Chrome shares its fingerprint, they may challenge your browsing too.
+
 When the renderer gets through an AWS WAF challenge (IMDb, Amazon and others), Wick keeps the site's challenge token in `~/.wick/aws-waf-tokens.json` and sends it on later requests, so those come back in about a second instead of a full render. Pages that build their content with JavaScript can return less this way. IMDb's Top 250 lists 25 titles, so pass `render='cef'` for the whole page. After upgrading Wick, run `wick install cef` again when `wick status` says the renderer has an update.
 
 ## Tools

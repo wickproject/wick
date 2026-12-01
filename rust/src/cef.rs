@@ -56,6 +56,9 @@ pub async fn render_with_residential(url: &str, use_residential: bool) -> Result
 }
 
 pub async fn render_with(url: &str, opts: RenderOptions) -> Result<String> {
+    if backend(&opts) == Some(Backend::Chrome) {
+        return crate::chrome::render(url, opts.wait_for_selector.as_deref()).await;
+    }
     let url = url.to_string();
     tokio::task::spawn_blocking(move || render_blocking(&url, &opts))
         .await
@@ -228,10 +231,51 @@ fn kill_daemon() {
     }
 }
 
-/// True when a renderer is installed and, on Linux, the system libraries
-/// libcef.so needs are present (otherwise it can't start).
+/// True when Wick can render a page: the CEF renderer (see
+/// [`cef_available`]), or Google Chrome when opted in (see [`backend`]).
 pub fn is_available() -> bool {
+    backend(&RenderOptions::default()).is_some()
+}
+
+/// True when the CEF renderer is installed and, on Linux, the system
+/// libraries libcef.so needs are present (otherwise it can't start).
+pub fn cef_available() -> bool {
     find_renderer().is_ok() && libs_ok()
+}
+
+/// " + CEF" or " + Chrome" for version lines: the renderer in use, if any.
+pub fn version_suffix() -> &'static str {
+    match backend(&RenderOptions::default()) {
+        Some(Backend::Cef) => " + CEF",
+        Some(Backend::Chrome) => " + Chrome",
+        None => "",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    Cef,
+    Chrome,
+}
+
+/// Which browser renders: the CEF renderer, or the user's own Chrome when
+/// `WICK_RENDERER=chrome` opts in (and Chrome is installed). Chrome isn't
+/// used otherwise: in testing, bot defenses flagged its fingerprint from an
+/// IP after a few dozen renders, where CEF kept passing, and a flag could
+/// also reach the user's everyday Chrome, which shares that fingerprint.
+/// The residential tunnel only works with CEF, so a render that asks for it
+/// uses CEF when it can.
+pub fn backend(opts: &RenderOptions) -> Option<Backend> {
+    let cef = cef_available();
+    if opts.use_residential && cef {
+        return Some(Backend::Cef);
+    }
+    let chrome_opt_in = std::env::var("WICK_RENDERER")
+        .is_ok_and(|v| v.trim().eq_ignore_ascii_case("chrome"));
+    if chrome_opt_in && crate::chrome::is_available() {
+        return Some(Backend::Chrome);
+    }
+    cef.then_some(Backend::Cef)
 }
 
 /// True when renderer files exist, whether or not they can start.

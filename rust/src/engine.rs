@@ -324,27 +324,34 @@ fn sec_ch_ua() -> &'static str {
     &V
 }
 
-/// Chrome's `sec-ch-ua` brand list for a major version, built the way
-/// Chromium does (user_agent_utils.cc): a GREASE brand whose punctuation,
-/// version and position all derive from the major version.
-fn brand_list(major: usize) -> String {
+/// Chrome's brands for a major version, in order, built the way Chromium
+/// does (user_agent_utils.cc): a GREASE brand whose punctuation, version
+/// and position all derive from the major version. Each is (brand, version).
+pub(crate) fn brand_entries(major: usize) -> Vec<(String, String)> {
     const CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
     const VERSIONS: [&str; 3] = ["8", "99", "24"];
     const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
-    let grease = format!(
-        "\"Not{}A{}Brand\";v=\"{}\"",
-        CHARS[major % CHARS.len()],
-        CHARS[(major + 1) % CHARS.len()],
-        VERSIONS[major % VERSIONS.len()]
+    let grease = (
+        format!("Not{}A{}Brand", CHARS[major % CHARS.len()], CHARS[(major + 1) % CHARS.len()]),
+        VERSIONS[major % VERSIONS.len()].to_string(),
     );
-    let chromium = format!("\"Chromium\";v=\"{major}\"");
-    let chrome = format!("\"Google Chrome\";v=\"{major}\"");
+    let chromium = ("Chromium".to_string(), major.to_string());
+    let chrome = ("Google Chrome".to_string(), major.to_string());
     let order = ORDERS[major % ORDERS.len()];
-    let mut slots = [String::new(), String::new(), String::new()];
+    let mut slots = [grease.clone(), grease.clone(), grease.clone()];
     slots[order[0]] = grease;
     slots[order[1]] = chromium;
     slots[order[2]] = chrome;
-    slots.join(", ")
+    slots.to_vec()
+}
+
+/// Chrome's `sec-ch-ua` value for a major version (see [`brand_entries`]).
+fn brand_list(major: usize) -> String {
+    brand_entries(major)
+        .into_iter()
+        .map(|(b, v)| format!("\"{b}\";v=\"{v}\""))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Headers for reqwest fallback.
