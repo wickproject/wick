@@ -9,6 +9,7 @@ pub fn storage_path() -> Result<PathBuf> {
 pub fn clear() -> Result<()> {
     crate::waf_token::clear();
     crate::captcha::clear_cookies();
+    crate::chrome::clear();
     let path = storage_path()?;
     if path.exists() {
         std::fs::remove_dir_all(&path)?;

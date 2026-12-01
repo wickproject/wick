@@ -84,6 +84,16 @@ impl Browser {
     /// Send a command (to a tab when `session` is set) and wait for its
     /// result.
     async fn call(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+        self.call_within(session, method, params, COMMAND_TIMEOUT).await
+    }
+
+    async fn call_within(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut msg = json!({ "id": id, "method": method, "params": params });
         if let Some(s) = session {
@@ -97,7 +107,7 @@ impl Browser {
             bytes.push(0);
             w.write_all(&bytes).context("Chrome closed its DevTools pipe")?;
         }
-        let reply = match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
+        let reply = match tokio::time::timeout(limit, rx).await {
             Ok(Ok(v)) => v,
             Ok(Err(_)) => bail!("Chrome exited"),
             Err(_) => {
@@ -123,14 +133,83 @@ async fn browser() -> Result<Arc<Browser>> {
     Ok(b)
 }
 
-fn profile_dir() -> Result<PathBuf> {
+/// `~/.wick/chrome-profile`, where Chrome keeps its cookies between runs.
+pub fn profile_dir() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").ok_or_else(|| anyhow!("no HOME"))?;
     Ok(PathBuf::from(home).join(".wick").join("chrome-profile"))
 }
 
+/// The profile this process's Chrome uses, chosen once. Chrome runs one
+/// browser per profile, so `~/.wick/chrome-profile` goes to the first Wick
+/// process to lock it (the lock lasts as long as the process), and any
+/// other (a second MCP server, a `wick fetch` beside it) gets a profile of
+/// its own in the temp directory, without the saved cookies.
+fn claimed_profile() -> Result<PathBuf> {
+    static CLAIM: std::sync::OnceLock<Option<(PathBuf, Option<std::fs::File>)>> =
+        std::sync::OnceLock::new();
+    let claim = CLAIM.get_or_init(|| {
+        let shared = profile_dir().ok()?;
+        let lock_path = shared.with_extension("lock");
+        std::fs::create_dir_all(shared.parent()?).ok()?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .ok();
+        let locked = lock.as_ref().is_some_and(|f| {
+            use std::os::fd::AsRawFd;
+            // SAFETY: flock on a file descriptor this process owns.
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+        });
+        Some(if locked {
+            (shared, lock)
+        } else {
+            remove_stale_temp_profiles();
+            (std::env::temp_dir().join(format!("wick-chrome-{}", std::process::id())), None)
+        })
+    });
+    claim.as_ref().map(|(p, _)| p.clone()).ok_or_else(|| anyhow!("no HOME"))
+}
+
+/// Delete temp profiles (`wick-chrome-<pid>`) of Wick processes that have
+/// exited.
+fn remove_stale_temp_profiles() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("wick-chrome-"))
+            .and_then(|p| p.parse::<libc::pid_t>().ok())
+        else {
+            continue;
+        };
+        // SAFETY: signal 0 only checks whether the process exists.
+        let alive = unsafe { libc::kill(pid, 0) == 0 }
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        if !alive {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Forget the browser's cookies and site data (`wick_session` clear): stop
+/// the running Chrome, if no render is using it, and delete its profile.
+pub fn clear() {
+    let Ok(mut slot) = BROWSER.try_lock() else { return };
+    if slot.as_ref().is_some_and(|b| Arc::strong_count(b) > 1) {
+        return;
+    }
+    *slot = None; // Dropping the browser stops Chrome.
+    if let Ok(p) = claimed_profile() {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
 async fn launch() -> Result<Browser> {
     let exe = find().ok_or_else(|| anyhow!("Google Chrome isn't installed"))?;
-    let profile = profile_dir()?;
+    let profile = claimed_profile()?;
     std::fs::create_dir_all(&profile)?;
 
     // Chrome reads commands from fd 3 and writes replies to fd 4.
@@ -215,6 +294,7 @@ async fn launch() -> Result<Browser> {
     b.ua_override = ua_override(
         version.get("userAgent").and_then(Value::as_str).unwrap_or_default(),
         version.get("product").and_then(Value::as_str).unwrap_or_default(),
+        &os_version(),
     );
     Ok(b)
 }
@@ -240,14 +320,39 @@ fn proxy_arg(proxy: Option<&str>) -> Option<String> {
 /// What a regular Chrome of this version reports: headless Chrome says
 /// `HeadlessChrome` in its user agent and client-hint brands, which sites
 /// check. The user agent keeps Chrome's reduced form (`Chrome/158.0.0.0`).
-fn ua_override(user_agent: &str, product: &str) -> Value {
+/// The OS version Chrome reports in its client hints: macOS's product
+/// version (`26.1.0`), and empty on Linux, as Chrome sends there.
+fn os_version() -> String {
+    if !cfg!(target_os = "macos") {
+        return String::new();
+    }
+    let v = Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .unwrap_or_default();
+    let mut parts: Vec<&str> = v.trim().split('.').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    parts.resize(3, "0");
+    parts.join(".")
+}
+
+fn ua_override(user_agent: &str, product: &str, platform_version: &str) -> Value {
     let full = product.rsplit('/').next().unwrap_or("0.0.0.0").to_string();
     let major: usize = full.split('.').next().and_then(|m| m.parse().ok()).unwrap_or(0);
     let ua = user_agent.replace("HeadlessChrome/", "Chrome/");
-    let (platform, platform_version, arch) = if cfg!(target_os = "macos") {
-        ("macOS", "15.0.0", if cfg!(target_arch = "aarch64") { "arm" } else { "x86" })
+    let platform = if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
+    let arch = if cfg!(target_arch = "aarch64") { "arm" } else { "x86" };
+    // navigator.platform: macOS Chrome says MacIntel even on Apple silicon.
+    let nav_platform = if cfg!(target_os = "macos") {
+        "MacIntel"
+    } else if cfg!(target_arch = "aarch64") {
+        "Linux aarch64"
     } else {
-        ("Linux", "", if cfg!(target_arch = "aarch64") { "arm" } else { "x86" })
+        "Linux x86_64"
     };
     let brands = |version: &str| -> Value {
         crate::engine::brand_entries(major)
@@ -265,7 +370,7 @@ fn ua_override(user_agent: &str, product: &str) -> Value {
     json!({
         "userAgent": ua,
         "acceptLanguage": "en-US,en",
-        "platform": if cfg!(target_os = "macos") { "MacIntel" } else { "Linux x86_64" },
+        "platform": nav_platform,
         "userAgentMetadata": {
             "brands": major_brands,
             "fullVersionList": brands(&full),
@@ -284,17 +389,43 @@ fn ua_override(user_agent: &str, product: &str) -> Value {
 /// taken once the selector matches (or at the timeout).
 pub async fn render(url: &str, wait_for_selector: Option<&str>) -> Result<String> {
     let b = browser().await?;
+    // A window of its own: a background tab's timers are throttled, which
+    // stalls challenge scripts when renders run side by side.
     let target = b
-        .call(None, "Target.createTarget", json!({ "url": "about:blank" }))
+        .call(None, "Target.createTarget", json!({ "url": "about:blank", "newWindow": true }))
         .await?;
-    let target_id = target
-        .get("targetId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("Chrome opened no tab"))?
-        .to_string();
-    let result = render_in(&b, &target_id, url, wait_for_selector).await;
-    let _ = b.call(None, "Target.closeTarget", json!({ "targetId": target_id })).await;
-    result
+    let tab = Tab {
+        browser: b.clone(),
+        id: target
+            .get("targetId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("Chrome opened no tab"))?
+            .to_string(),
+    };
+    // The settle wait has its own deadline; this also bounds the commands
+    // around it.
+    let limit = Duration::from_secs(if wait_for_selector.is_some() { 60 } else { 45 }) + Duration::from_secs(20);
+    match tokio::time::timeout(limit, render_in(&b, &tab.id, url, wait_for_selector)).await {
+        Ok(r) => r,
+        Err(_) => bail!("Chrome took over {}s to render {url}", limit.as_secs()),
+    }
+}
+
+/// A tab, closed when dropped: also when the render is cancelled.
+struct Tab {
+    browser: Arc<Browser>,
+    id: String,
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        let (b, id) = (self.browser.clone(), std::mem::take(&mut self.id));
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let _ = b.call(None, "Target.closeTarget", json!({ "targetId": id })).await;
+            });
+        }
+    }
 }
 
 async fn render_in(b: &Browser, target_id: &str, url: &str, selector: Option<&str>) -> Result<String> {
@@ -308,6 +439,7 @@ async fn render_in(b: &Browser, target_id: &str, url: &str, selector: Option<&st
         .to_string();
     let s = Some(session.as_str());
     b.call(s, "Emulation.setUserAgentOverride", b.ua_override.clone()).await?;
+    let _ = b.call(s, "Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).await;
     let nav = b.call(s, "Page.navigate", json!({ "url": url })).await?;
     if let Some(err) = nav.get("errorText").and_then(Value::as_str).filter(|e| !e.is_empty()) {
         bail!("Chrome couldn't load {url}: {err}");
@@ -335,8 +467,8 @@ async fn render_in(b: &Browser, target_id: &str, url: &str, selector: Option<&st
 /// Wait for the page to settle, as the CEF renderer's poller does: past
 /// any Cloudflare interstitial, with the selector present if there is one,
 /// else over 500 characters of text unchanged for a second, or until a cap
-/// of 8 seconds (30 on Cloudflare, 20 with a selector) after the page last
-/// finished loading. A challenge that reloads the page (AWS WAF, DataDome)
+/// of 8 seconds (30 on Cloudflare, 20 with a selector) after the page was
+/// last parsed. A challenge that reloads the page (AWS WAF, DataDome)
 /// starts the wait again. A CAPTCHA widget still there after 2 seconds is
 /// clicked once.
 async fn settle(b: &Browser, s: Option<&str>, selector: Option<&str>) {
@@ -348,6 +480,8 @@ async fn settle(b: &Browser, s: Option<&str>, selector: Option<&str>) {
                 || low.includes('checking your browser')
                 || /^just a moment/i.test(document.title || '');
             const sel = {sel};
+            let found = true;
+            if (sel) {{ try {{ found = !!document.querySelector(sel); }} catch (e) {{ found = false; }} }}
             const f = document.querySelector('iframe[src*="challenges.cloudflare.com"],iframe[src*="captcha-delivery.com"],iframe[src*="recaptcha"],iframe[src*="hcaptcha"]');
             const r = f ? f.getBoundingClientRect() : null;
             return JSON.stringify({{
@@ -355,7 +489,7 @@ async fn settle(b: &Browser, s: Option<&str>, selector: Option<&str>) {
                 ready: document.readyState,
                 len: bt.length,
                 cf,
-                found: sel ? !!document.querySelector(sel) : true,
+                found,
                 captcha: r && r.width > 0 ? [r.x + r.width / 2, r.y + r.height / 2] : null,
             }});
         }})()"#,
@@ -371,14 +505,16 @@ async fn settle(b: &Browser, s: Option<&str>, selector: Option<&str>) {
     let mut failed_probes = 0;
     while Instant::now() < deadline {
         tokio::time::sleep(tick).await;
+        let probe_args = json!({ "expression": probe, "returnByValue": true });
         let state = b
-            .call(s, "Runtime.evaluate", json!({ "expression": probe, "returnByValue": true }))
+            .call_within(s, "Runtime.evaluate", probe_args, Duration::from_secs(3))
             .await
             .ok()
             .and_then(|r| r.pointer("/result/value").and_then(Value::as_str).map(str::to_string))
             .and_then(|v| serde_json::from_str::<Value>(&v).ok());
         // A page that runs no scripts (a CSP sandbox) can't be probed:
-        // give it a moment, then read the DOM anyway.
+        // after five failures in a row, read the DOM anyway. (A single one
+        // happens when a navigation replaces the page mid-probe.)
         let Some(state) = state else {
             failed_probes += 1;
             if failed_probes >= 5 {
@@ -386,6 +522,7 @@ async fn settle(b: &Browser, s: Option<&str>, selector: Option<&str>) {
             }
             continue;
         };
+        failed_probes = 0;
         let now_href = state["href"].as_str().unwrap_or_default();
         if now_href != href {
             href = now_href.to_string();
@@ -393,25 +530,29 @@ async fn settle(b: &Browser, s: Option<&str>, selector: Option<&str>) {
             last_len = None;
             stable = Duration::ZERO;
         }
-        if state["ready"].as_str() != Some("complete") {
+        let cf = state["cf"].as_bool().unwrap_or(false);
+        // A selector the caller named is the signal that the content is
+        // there, even while slow requests keep the page from finishing.
+        if selector.is_some() && !cf && state["found"].as_bool() == Some(true) {
+            return;
+        }
+        // Still loading, or loading again (a challenge reloading the same
+        // URL): the wait starts over once it's parsed.
+        if state["ready"].as_str() == Some("loading") {
+            loaded_at = None;
+            last_len = None;
+            stable = Duration::ZERO;
             continue;
         }
         let loaded = *loaded_at.get_or_insert_with(Instant::now);
         let len = state["len"].as_u64().unwrap_or(0);
-        let cf = state["cf"].as_bool().unwrap_or(false);
         if !cf && len > 500 && last_len == Some(len) {
             stable += tick;
         } else {
             stable = Duration::ZERO;
         }
         last_len = Some(len);
-        // A selector the caller named is the signal that the content is
-        // there; without one, the text has to stop changing.
-        if selector.is_some() {
-            if !cf && state["found"].as_bool() == Some(true) {
-                return;
-            }
-        } else if !cf && len > 500 && stable >= Duration::from_secs(1) {
+        if selector.is_none() && !cf && len > 500 && stable >= Duration::from_secs(1) {
             return;
         }
         let cap = if cf {
@@ -494,6 +635,7 @@ mod tests {
         let v = ua_override(
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
             "HeadlessChrome/158.0.8127.37",
+            "26.1.0",
         );
         let ua = v["userAgent"].as_str().unwrap();
         assert!(ua.contains("Chrome/158.0.0.0") && !ua.contains("Headless"), "{ua}");
@@ -503,6 +645,7 @@ mod tests {
         assert!(!v.to_string().contains("Headless"));
         let full = v["userAgentMetadata"]["fullVersionList"].as_array().unwrap();
         assert!(full.iter().any(|b| b["brand"] == "Google Chrome" && b["version"] == "158.0.8127.37"));
+        assert_eq!(v["userAgentMetadata"]["platformVersion"], "26.1.0");
     }
 
     /// Needs Chrome installed: `cargo test -- --ignored chrome`.

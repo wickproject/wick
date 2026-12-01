@@ -501,7 +501,7 @@ pub fn report_failure(domain: &str, status: u16, error_type: &str) {
         "domain": domain,
         "status": status,
         "error": error_type,
-        "pro": crate::cef::is_available(),
+        "pro": crate::cef::cef_available(),
     });
     enqueue(PING_URL, payload.to_string());
 }
