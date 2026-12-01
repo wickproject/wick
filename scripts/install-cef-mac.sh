@@ -34,6 +34,14 @@ if [[ "$ARCH" != "arm64" ]]; then
     exit 1
 fi
 
+# CEF 158 needs macOS 13 or later. Checked before anything is replaced, so
+# an older Mac keeps the renderer it has.
+MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
+if [[ "$MACOS_MAJOR" -lt 13 ]]; then
+    red "The CEF renderer needs macOS 13 or later (this Mac runs $(sw_vers -productVersion))."
+    exit 1
+fi
+
 # ── Create install directory ──────────────────────────────────
 
 mkdir -p "$WICK_DIR"
@@ -139,7 +147,9 @@ if [[ "$NEEDS_BUILD" -eq 1 && ! -d "$WICK_DIR/$CEF_DIR" ]]; then
         echo "Downloading CEF runtime (pre-stripped)..."
         tar xjf cef-runtime.tar.bz2
         rm -f cef-runtime.tar.bz2
-    else
+    fi
+    # The runtime's URL names no CEF version: use it only if it is this one.
+    if [[ ! -d "$WICK_DIR/$CEF_DIR" ]]; then
         rm -f cef-runtime.tar.bz2 2>/dev/null
         echo "Downloading CEF from upstream (~120MB)..."
         curl -fL --progress-bar -o cef.tar.bz2 \
@@ -212,7 +222,7 @@ if [[ "$NEEDS_BUILD" -eq 1 ]]; then
     <key>LSUIElement</key>
     <true/>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>13.0</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>LSEnvironment</key>
@@ -229,7 +239,7 @@ PLIST
     # Build and set up helpers (pass CEF dir via symlink in source dir)
     echo "Building helper bundles..."
     ln -sf "$WICK_DIR/$CEF_DIR" "$RENDERER_SRC/$CEF_DIR" 2>/dev/null || true
-    bash "$RENDERER_SRC/setup-helpers.sh" "$APP_DIR/Contents/Frameworks"
+    WICK_CEF_DIR="$WICK_DIR/$CEF_DIR" bash "$RENDERER_SRC/setup-helpers.sh" "$APP_DIR/Contents/Frameworks"
     rm -f "$RENDERER_SRC/$CEF_DIR" 2>/dev/null || true
 
     # Copy CEF framework into bundle (required for code signing)
@@ -240,6 +250,12 @@ PLIST
     fi
 
     echo "  Built wick-renderer.app"
+    # SDKs of earlier CEF versions are no longer needed.
+    for old_sdk in "$WICK_DIR"/cef_binary_*_minimal; do
+        if [[ -d "$old_sdk" && "$old_sdk" != "$WICK_DIR/$CEF_DIR" ]]; then
+            rm -rf "$old_sdk"
+        fi
+    done
 elif [[ "$PREBUILT_INSTALLED" -ne 1 ]]; then
     echo "wick-renderer.app already installed."
 fi

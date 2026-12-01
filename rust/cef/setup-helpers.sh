@@ -5,7 +5,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CEF_DIR="$(ls -d "$SCRIPT_DIR"/cef_binary_*_macosarm64_minimal 2>/dev/null | head -1)"
+# The installer passes the SDK it downloaded; otherwise the newest macOS SDK
+# beside this script.
+CEF_DIR="${WICK_CEF_DIR:-$(ls -d "$SCRIPT_DIR"/cef_binary_*_macosarm64_minimal 2>/dev/null | sort -V | tail -1)}"
 
 if [ -z "$CEF_DIR" ]; then
     echo "Error: CEF distribution not found in $SCRIPT_DIR"
@@ -74,7 +76,7 @@ for entry in "${HELPERS[@]}"; do
     <key>LSUIElement</key>
     <true/>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>13.0</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>LSEnvironment</key>

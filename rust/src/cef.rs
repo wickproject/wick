@@ -392,7 +392,8 @@ fn xvfb_running() -> bool {
 
 /// The protocol marker the current renderer source carries (renderer.m,
 /// renderer_linux.c). A renderer without it predates the current protocol
-/// (v5: the get_source fallback for pages that run no scripts).
+/// (v6: built against CEF 158; v5 added the get_source fallback for pages
+/// that run no scripts).
 const RENDERER_PROTOCOL: &[u8] = b"WICK_RENDERER_PROTOCOL=v6-cef158";
 
 /// True when the renderer in use is one `wick install cef` manages (under

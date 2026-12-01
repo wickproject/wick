@@ -123,7 +123,9 @@ fi
 
 CEF_DIR="cef_binary_${CEF_VERSION}_${CEF_PLATFORM}_minimal"
 
-if [[ ! -f "$WICK_DIR/libcef.so" ]]; then
+# libcef.so of another CEF version (an older install) is replaced, and the
+# renderer is built against this version's headers, so both must match.
+if [[ ! -f "$WICK_DIR/libcef.so" || "$(cat "$WICK_DIR/.cef-version" 2>/dev/null)" != "$CEF_VERSION" || ! -d "$WICK_DIR/$CEF_DIR" ]]; then
     # Primary: download pre-stripped CEF from our R2 (~115MB bz2, already stripped)
     if [[ -n "$WICK_KEY" ]] && curl -fL -o cef-runtime.tar.bz2 \
         "https://releases.getwick.dev/releases/${WICK_KEY}/cef-runtime-linux-${ARCH}.tar.bz2" 2>/dev/null \
@@ -132,7 +134,9 @@ if [[ ! -f "$WICK_DIR/libcef.so" ]]; then
         tar xjf cef-runtime.tar.bz2
         rm -f cef-runtime.tar.bz2
         echo "  CEF runtime installed."
-    else
+    fi
+    # The runtime's URL names no CEF version: use it only if it is this one.
+    if [[ ! -d "$CEF_DIR" ]]; then
         rm -f cef-runtime.tar.bz2 2>/dev/null
         # Fallback: download from Spotify CDN (unstripped, ~110MB bz2 → 1.5GB)
         echo "Downloading CEF from upstream (~110MB)..."
@@ -157,6 +161,7 @@ if [[ ! -f "$WICK_DIR/libcef.so" ]]; then
         strip libcef.so libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1 2>/dev/null || true
         echo "  CEF stripped and installed."
     fi
+    echo "$CEF_VERSION" > "$WICK_DIR/.cef-version"
 else
     echo "CEF already installed."
 fi
