@@ -1,6 +1,6 @@
 //! CEF renderer installer (formerly "Pro activate").
 //! Wick is now fully unified — CEF + stealth + auto-CAPTCHA are all free.
-//! This module just installs the CEF runtime on demand since it's ~200MB.
+//! This module just installs the CEF runtime on demand since it's about a 130 MB download.
 
 use anyhow::Result;
 

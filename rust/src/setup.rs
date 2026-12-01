@@ -114,9 +114,7 @@ fn renderer_offer_text(offer: &RendererOffer, chrome: bool) -> String {
                  (about a 130 MB download).{meanwhile}"
             )
         }
-        RendererOffer::Update => {
-            "An update to Wick's Chromium renderer is available (Chromium 158).".to_string()
-        }
+        RendererOffer::Update => "An update to Wick's Chromium renderer is available.".to_string(),
     }
 }
 
@@ -124,17 +122,25 @@ fn renderer_offer_text(offer: &RendererOffer, chrome: bool) -> String {
 /// a hint otherwise. Declining, or a failed install, doesn't fail setup.
 async fn offer_renderer() {
     use std::io::IsTerminal;
+    let present = crate::cef::renderer_present();
     let Some(offer) = renderer_offer(
         crate::pro::cef_installable(),
-        crate::cef::renderer_present(),
+        present,
         crate::cef::renderer_outdated(),
     ) else {
+        if present && !crate::cef::cef_available() {
+            println!();
+            println!("Wick's Chromium renderer is installed but can't start: run 'wick status' to see what it needs.");
+        }
         return;
     };
     println!();
     println!("{}", renderer_offer_text(&offer, crate::chrome::is_available()));
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
-        println!("Install it with: wick install cef");
+        match offer {
+            RendererOffer::Install => println!("Install it with: wick install cef"),
+            RendererOffer::Update => println!("Update it with: wick install cef"),
+        }
         return;
     }
     let question = match offer {
@@ -145,10 +151,17 @@ async fn offer_renderer() {
         println!("Skipped. Run 'wick install cef' any time.");
         return;
     }
+    crate::analytics::ping("install_cef");
     crate::pro::CLI_INSTALL.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Err(e) = crate::pro::activate(None).await {
-        println!("The renderer didn't install: {e}");
-        println!("Wick works without it. Try again with: wick install cef");
+        // On Linux the bundle can unpack and then need system libraries,
+        // which the install has just listed with the command for them.
+        if crate::cef::renderer_present() && !crate::cef::renderer_outdated() {
+            println!("The renderer is installed, but needs the system libraries listed above.");
+        } else {
+            println!("The renderer didn't install: {e}");
+            println!("Wick works without it. Try again with: wick install cef");
+        }
     }
 }
 
