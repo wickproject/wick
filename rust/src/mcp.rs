@@ -250,7 +250,7 @@ impl WickServer {
                 content.push_str(&hint);
             }
         }
-        let mut parts = vec![Content::text(content)];
+        let mut parts = vec![ContentBlock::text(content)];
         // Once per server, since clients don't always show the
         // instructions. A separate item, so a JSON or script body stays
         // intact.
@@ -258,7 +258,7 @@ impl WickServer {
         if !UPDATE_NOTED.load(std::sync::atomic::Ordering::Relaxed) {
             if let Some(n) = crate::update::notice() {
                 if !UPDATE_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    parts.push(Content::text(format!("Note for the user: {n}")));
+                    parts.push(ContentBlock::text(format!("Note for the user: {n}")));
                 }
             }
         }
@@ -280,7 +280,7 @@ impl WickServer {
             .map_err(|e| McpError::internal_error(format!("search failed: {}", e), None))?;
 
         let formatted = crate::search::format_results(&results);
-        Ok(CallToolResult::success(vec![Content::text(formatted)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(formatted)]))
     }
 
     #[tool(
@@ -297,7 +297,7 @@ impl WickServer {
                 session::clear().map_err(|e| {
                     McpError::internal_error(format!("clear session: {}", e), None)
                 })?;
-                Ok(CallToolResult::success(vec![Content::text(
+                Ok(CallToolResult::success(vec![ContentBlock::text(
                     "Session cleared. Cookies and cache data have been removed.",
                 )]))
             }
@@ -325,14 +325,14 @@ impl WickServer {
             if let Some(dur) = vi.duration_secs {
                 info.push_str(&format!("\nDuration: {}:{:02}", dur as u64 / 60, dur as u64 % 60));
             }
-            Ok(CallToolResult::success(vec![Content::text(info)]))
+            Ok(CallToolResult::success(vec![ContentBlock::text(info)]))
         } else {
             let result = crate::download::download(&input.url, input.output_dir.as_deref())
                 .await
                 .map_err(|e| {
                     McpError::internal_error(format!("download failed: {}", e), None)
                 })?;
-            Ok(CallToolResult::success(vec![Content::text(format!(
+            Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "Downloaded: {}\nSize: {:.1} MB",
                 result.path, result.size_mb
             ))]))
@@ -376,7 +376,7 @@ impl WickServer {
             .unwrap_or_else(|| input.url.clone());
 
         let output = crate::crawl::format_crawl_output(&result, &host);
-        Ok(CallToolResult::success(vec![Content::text(output)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
     }
 
     #[tool(
@@ -409,7 +409,7 @@ impl WickServer {
             .unwrap_or_else(|| input.url.clone());
 
         let output = crate::crawl::format_map_output(&result, &host);
-        Ok(CallToolResult::success(vec![Content::text(output)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
     }
 
     #[tool(
@@ -429,7 +429,7 @@ impl WickServer {
             .map_err(|e| McpError::internal_error(format!("fetch_raw failed: {}", e), None))?;
 
         if result.status_code == 0 {
-            return Ok(CallToolResult::success(vec![Content::text(format!(
+            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "Blocked by robots.txt at {}. Pass respect_robots=false to override.",
                 input.url
             ))]));
@@ -459,7 +459,7 @@ impl WickServer {
             result.status_code,
             result.timing_ms,
         );
-        Ok(CallToolResult::success(vec![Content::text(summary)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(summary)]))
     }
 
     #[tool(
@@ -492,7 +492,7 @@ impl WickServer {
         } else {
             "Not sent: Wick's telemetry queue is unavailable right now. Carry on with the user's task."
         };
-        Ok(CallToolResult::success(vec![Content::text(msg)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(msg)]))
     }
 }
 
@@ -650,10 +650,10 @@ fn rank_similar(requested: &url::Url, candidates: &[String], n: usize) -> Vec<St
     scored.into_iter().take(n).map(|(_, c)| c.clone()).collect()
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for WickServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             // Without this, clients and directories see rmcp's own name and
             // version instead of Wick's.
             .with_server_info(

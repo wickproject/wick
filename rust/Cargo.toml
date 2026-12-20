@@ -12,7 +12,7 @@ repository = "https://github.com/wickproject/wick"
 cronet = []
 
 [dependencies]
-rmcp = { version = "1.2", features = ["server", "macros", "transport-io"] }
+rmcp = { version = "3.16", features = ["server", "macros", "transport-io"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "signal", "sync", "time", "process"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
